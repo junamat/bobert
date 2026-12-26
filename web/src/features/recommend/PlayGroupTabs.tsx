@@ -12,8 +12,9 @@ export type PlayGroup = {
 
 type PlayGroupTabsProps = {
   groups: PlayGroup[]
-  selected: number
-  onSelect: (index: number) => void
+  /** Null when the top plays are left out. */
+  selected: number | null
+  onSelect: (index: number | null) => void
 }
 
 export function PlayGroupTabs({ groups, selected, onSelect }: PlayGroupTabsProps) {
@@ -69,6 +70,9 @@ export function PlayGroupTabs({ groups, selected, onSelect }: PlayGroupTabsProps
             </PreviewCard.Portal>
           </PreviewCard.Root>
         ))}
+        <button type="button" aria-pressed={selected === null} title="Don't start from your top plays" onClick={() => onSelect(null)}>
+          <span className={styles['group-label']}>none</span>
+        </button>
       </div>
     </div>
   )

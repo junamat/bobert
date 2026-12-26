@@ -80,10 +80,10 @@ function Recommendations() {
   })
   const playSources = new Map(groups.data?.sources.map((beatmap) => [beatmap.beatmap_id, beatmap]))
   const playGroups = (groups.data?.groups ?? []).map(({ label, beatmap_ids: ids }) => ({ label, beatmaps: ids.map((id) => playSources.get(id)!) }))
-  const group = playGroups.at(Math.min(search.group, playGroups.length - 1))
+  const group = search.group === 'none' ? undefined : playGroups.at(Math.min(search.group, playGroups.length - 1))
   const groupIds = group?.beatmaps.map((beatmap) => beatmap.beatmap_id)
   const playedSets = new Set([...playSources.values()].map((beatmap) => beatmap.beatmapset_id))
-  const awaitingGroups = session.isPending || (Boolean(session.data) && groups.isPending)
+  const awaitingGroups = search.group !== 'none' && (session.isPending || (Boolean(session.data) && groups.isPending))
   const personal = useQuery({
     queryKey: ['recommendations', 'group', searchKey(search), groupIds] as const,
     queryFn: ({ signal }) => recommendBeatmaps(buildRecommendRequest(search, groupIds!), signal),
@@ -202,9 +202,9 @@ function Recommendations() {
     await navigate({ search: { ...defaultSearch, mode: values.mode, group: values.group }, replace: true })
   }
 
-  function selectGroup(index: number) {
+  function selectGroup(index: number | null) {
     exitResults()
-    void navigate({ search: { ...search, group: index }, replace: true })
+    void navigate({ search: { ...search, group: index ?? 'none' }, replace: true })
   }
 
   async function signOut() {
@@ -353,8 +353,8 @@ function Recommendations() {
             </div>
           ) : beatmapIds === null ? (
             <header className={styles['intro']}>
-              {group ? (
-                <PlayGroupTabs groups={playGroups} selected={playGroups.indexOf(group)} onSelect={selectGroup} />
+              {playGroups.length > 0 ? (
+                <PlayGroupTabs groups={playGroups} selected={group ? playGroups.indexOf(group) : null} onSelect={selectGroup} />
               ) : (
                 <div className={styles['intro-copy']}>
                   <div className={styles['intro-lead']}>

@@ -40,7 +40,8 @@ export const recommendSearchSchema = z.object({
   mods: z.string().regex(/^(EZ|HR|HD|DT|HT|FL)+$/).optional().catch(undefined),
   minDate: monthSchema,
   maxDate: monthSchema,
-  group: z.number().int().nonnegative().catch(0),
+  // The top plays to start from. 'none' leaves them out.
+  group: z.union([z.number().int().nonnegative(), z.literal('none')]).catch(0),
 })
 
 export type RecommendSearch = z.infer<typeof recommendSearchSchema>
