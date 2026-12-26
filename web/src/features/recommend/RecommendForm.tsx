@@ -9,6 +9,7 @@ import { lookupBeatmapTitle } from '../search/searchClient'
 import { clearFilters, maxBeatmaps } from './filters'
 import type { RecommendSearch } from './filters'
 import { DateRangeFilter } from './DateRangeFilter'
+import { ExtraControls } from './ExtraControls'
 import { KeyFilter, RangeFilter } from './RangeFilter'
 import { rangeFilters } from './rangeFilters'
 import { StatusFilter } from './StatusFilter'
@@ -20,12 +21,13 @@ type RecommendFormProps = {
   unavailableBeatmapId: number | null
   isLoading: boolean
   onFiltersChange: (search: RecommendSearch) => void
+  onModsChange: (mods: string | undefined) => void
   onBeatmapsChange: (search: RecommendSearch) => void
   onSubmit: (search: RecommendSearch) => void
   onReset: (search: RecommendSearch) => void
 }
 
-export function RecommendForm({ search, sources, unavailableBeatmapId, isLoading, onFiltersChange, onBeatmapsChange, onSubmit, onReset }: RecommendFormProps) {
+export function RecommendForm({ search, sources, unavailableBeatmapId, isLoading, onFiltersChange, onModsChange, onBeatmapsChange, onSubmit, onReset }: RecommendFormProps) {
   const [beatmapDraft, setBeatmapDraft] = useState('')
   const [beatmapInputError, setBeatmapInputError] = useState<string | null>(null)
   const beatmapTokensRef = useRef<HTMLSpanElement>(null)
@@ -179,6 +181,7 @@ export function RecommendForm({ search, sources, unavailableBeatmapId, isLoading
 
         <FilterControls search={search} onFiltersChange={onFiltersChange} onReset={resetForm} />
       </div>
+      <ExtraControls search={search} onFiltersChange={onFiltersChange} onModsChange={onModsChange} onReset={resetForm} />
     </form>
   )
 }

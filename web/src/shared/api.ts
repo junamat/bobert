@@ -39,6 +39,19 @@ export async function fetchDefaultRecommendations(mode: Mode, signal?: AbortSign
   return data
 }
 
+/** The server is catching up with osu!, so the same request can work shortly. */
+export class StarsBusyError extends Error {}
+
+export async function fetchModStars(mode: Mode, beatmapId: number, mods: string, signal?: AbortSignal): Promise<number> {
+  const { data, response } = await client.GET('/api/stars/{mode}/{beatmap_id}', {
+    signal,
+    params: { path: { mode, beatmap_id: beatmapId }, query: { mods } },
+  })
+  if (response.status === 429 || response.status === 503) throw new StarsBusyError('Star ratings are busy')
+  if (!data) throw new Error(`Request failed with ${response.status}`)
+  return data.stars
+}
+
 const SESSION_HINT_COOKIE = 'bobert_logged_in'
 
 function hasSessionHint(): boolean {

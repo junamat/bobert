@@ -9,6 +9,7 @@ export const topK = 100
 export const statuses = ['ranked', 'loved', 'unranked'] as const
 
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional().catch(undefined)
+const flagSchema = z.literal(true).optional().catch(undefined)
 const numberSchema = z.number().finite().nonnegative().optional().catch(undefined)
 
 export const recommendSearchSchema = z.object({
@@ -16,6 +17,9 @@ export const recommendSearchSchema = z.object({
   beatmap: z.preprocess((value) => value === undefined || value === null ? '' : String(value), z.string()).catch(''),
   ...Object.fromEntries(rangeFilters.flatMap((filter) => filter.params.map((param) => [param, numberSchema]))) as Record<RangeParam, typeof numberSchema>,
   status: z.enum(statuses).optional().catch(undefined),
+  rankedMapper: flagSchema,
+  lovedMapper: flagSchema,
+  mods: z.string().regex(/^(EZ|HR|HD|DT|HT|FL)+$/).optional().catch(undefined),
   minDate: monthSchema,
   maxDate: monthSchema,
   group: z.number().int().nonnegative().catch(0),
@@ -35,6 +39,8 @@ export function buildRecommendRequest(search: RecommendSearch, beatmapIds: numbe
     min_date: search.minDate ?? null,
     max_date: search.maxDate ?? null,
     exclude_same_set: true,
+    ranked_mapper: search.rankedMapper ?? false,
+    loved_mapper: search.lovedMapper ?? false,
   }
   for (const { params, api } of rangeFilters) {
     filters[api[0]] = search[params[0]] ?? null

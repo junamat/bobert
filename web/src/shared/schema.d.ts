@@ -158,6 +158,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/stars/{mode}/{beatmap_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Star Rating */
+        get: operations["star_rating_api_stars__mode___beatmap_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/players/{username}": {
         parameters: {
             query?: never;
@@ -385,6 +402,16 @@ export interface components {
              * @default true
              */
             exclude_same_set: boolean;
+            /**
+             * Ranked Mapper
+             * @default false
+             */
+            ranked_mapper: boolean;
+            /**
+             * Loved Mapper
+             * @default false
+             */
+            loved_mapper: boolean;
         };
         /** RecommendRequest */
         RecommendRequest: {
@@ -484,6 +511,11 @@ export interface components {
             user_id: number;
             /** Username */
             username: string;
+        };
+        /** StarRating */
+        StarRating: {
+            /** Stars */
+            stars: number;
         };
         /** ValidationError */
         ValidationError: {
@@ -766,6 +798,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecommendResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    star_rating_api_stars__mode___beatmap_id__get: {
+        parameters: {
+            query: {
+                mods: string;
+            };
+            header?: never;
+            path: {
+                mode: "std" | "taiko" | "catch" | "mania";
+                beatmap_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StarRating"];
                 };
             };
             /** @description Validation Error */

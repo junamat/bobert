@@ -8,11 +8,13 @@ import { useAudioPreview } from '../audio/useAudioPreview'
 import { fetchDefaultRecommendations, fetchMyGroups, fetchSession, logout, recommendBeatmaps, UnavailableBeatmapError } from '../../shared/api'
 import { parseBeatmapIds } from '../../shared/beatmapIds'
 import { copyText } from '../../shared/copy'
+import { parseMods } from '../../shared/mods'
 import type { BeatmapMetadata } from '../../shared/types'
 import { avatarUrl, userUrl } from '../../shared/urls'
 import { modes, modeLabels } from '../../shared/types'
 import { buildRecommendRequest, clearFilters, defaultSearch } from './filters'
 import type { RecommendSearch } from './filters'
+import { ModsContext } from './modsContext'
 import { PlayGroupTabs } from './PlayGroupTabs'
 import { RecommendForm } from './RecommendForm'
 import { SourceBeatmapCard } from './BeatmapCard'
@@ -25,9 +27,14 @@ type HistoryMode = 'push' | 'replace'
 
 const staleTime = 5 * 60_000
 
+/** Mods only change what the cards show, so they must not trigger a new search. */
+function withoutMods(search: RecommendSearch): RecommendSearch {
+  return { ...search, mods: undefined }
+}
+
 function recommendationOptions(search: RecommendSearch) {
   return queryOptions({
-    queryKey: ['recommendations', search] as const,
+    queryKey: ['recommendations', withoutMods(search)] as const,
     queryFn: ({ signal }) => recommendBeatmaps(buildRecommendRequest(search, parseBeatmapIds(search.beatmap)!), signal),
     enabled: parseBeatmapIds(search.beatmap) !== null,
     staleTime,
@@ -37,6 +44,15 @@ function recommendationOptions(search: RecommendSearch) {
 }
 
 export function RecommendPage() {
+  const { mods } = useSearch({ from: '/recommendations' })
+  return (
+    <ModsContext value={parseMods(mods)}>
+      <Recommendations />
+    </ModsContext>
+  )
+}
+
+function Recommendations() {
   const search = useSearch({ from: '/recommendations' })
   const navigate = useNavigate({ from: '/recommendations' })
   const queryClient = useQueryClient()
@@ -63,7 +79,7 @@ export function RecommendPage() {
   const playedSets = new Set([...playSources.values()].map((beatmap) => beatmap.beatmapset_id))
   const awaitingGroups = session.isPending || (Boolean(session.data) && groups.isPending)
   const personal = useQuery({
-    queryKey: ['recommendations', 'group', search, groupIds] as const,
+    queryKey: ['recommendations', 'group', withoutMods(search), groupIds] as const,
     queryFn: ({ signal }) => recommendBeatmaps(buildRecommendRequest(search, groupIds!), signal),
     enabled: beatmapIds === null && group !== undefined,
     staleTime,
@@ -207,6 +223,9 @@ export function RecommendPage() {
         unavailableBeatmapId={unavailableBeatmapId}
         isLoading={isLoading}
         onFiltersChange={runAutoRecommend}
+        onModsChange={(mods) => {
+          void navigate({ search: { ...search, mods }, replace: true })
+        }}
         onBeatmapsChange={(values) => {
           void updateBeatmaps(values)
         }}
@@ -316,7 +335,7 @@ export function RecommendPage() {
                       aria-pressed={search.mode === mode}
                       onClick={() => {
                         setOutgoingResults(null)
-                        void navigate({ search: { ...defaultSearch, mode } })
+                        void navigate({ search: { ...defaultSearch, mode, mods: search.mods } })
                       }}
                     >{modeLabels[mode]}</button>
                   ))}

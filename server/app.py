@@ -56,6 +56,8 @@ from server.runtime import (
 MAX_RECOMMEND_TOP_K = 1000
 MAX_RECOMMEND_SOURCES = 100
 MAX_UNINDEXED_SOURCES = 5
+STAR_MODS = ("EZ", "HR", "HD", "DT", "HT", "FL")
+EXCLUSIVE_MODS = ({"EZ", "HR"}, {"DT", "HT"})
 MODE_BY_LABEL = {mode.label: name for name, mode in MODES.items()}
 
 
@@ -81,6 +83,8 @@ class RecommendFilters(BaseModel):
     min_date: str | None = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     max_date: str | None = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     exclude_same_set: bool = True
+    ranked_mapper: bool = False
+    loved_mapper: bool = False
 
 
 class RecommendRequest(BaseModel):
@@ -145,6 +149,10 @@ class RecommendResponse(BaseModel):
     sources: list[RecommendSource]
     count: int
     results: list[ScoredBeatmapSummary]
+
+
+class StarRating(BaseModel):
+    stars: float
 
 
 class PlayerProfile(BaseModel):
@@ -541,6 +549,39 @@ async def recommend(request: Request, payload: RecommendRequest) -> dict[str, An
         "count": len(results),
         "results": results,
     }
+
+
+@app.get("/api/stars/{mode}/{beatmap_id}", response_model=StarRating)
+async def star_rating(
+    request: Request,
+    response: Response,
+    mode: ModeName,
+    beatmap_id: Annotated[int, Path(gt=0)],
+    mods: Annotated[str, Query(pattern=r"^([A-Z]{2}){1,4}$")],
+) -> dict[str, float]:
+    wanted = {mods[start : start + 2] for start in range(0, len(mods), 2)}
+    if wanted - set(STAR_MODS) or any(pair <= wanted for pair in EXCLUSIVE_MODS):
+        raise HTTPException(status_code=422, detail=f"unsupported mods {mods}")
+    runtime = get_runtime(mode)
+    if await run_in_threadpool(runtime.unindexed, [beatmap_id]):
+        raise HTTPException(status_code=404, detail=f"beatmap {beatmap_id} not found")
+    try:
+        stars = await get_osu().star_rating(
+            beatmap_id,
+            MODES[mode].label,
+            [mod for mod in STAR_MODS if mod in wanted],
+            request.is_disconnected,
+        )
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            raise HTTPException(
+                status_code=404, detail=f"beatmap {beatmap_id} not found"
+            ) from exc
+        raise
+    if stars is None:
+        raise HTTPException(status_code=503, detail="request abandoned")
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    return {"stars": stars}
 
 
 @app.get("/api/players/{username}", response_model=PlayerProfile)

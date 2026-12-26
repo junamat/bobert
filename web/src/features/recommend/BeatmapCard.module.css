@@ -502,6 +502,24 @@
   text-align: left;
 }
 
+/* Mods give values such as 10.3, one digit wider than usual. */
+@media (width > 760px) {
+  .beatmap-card-result .stat-strip[data-mods] .stat-row-sub .stat-item {
+    grid-template-columns: 2ch 4ch;
+  }
+}
+
+@media (760px < width <= 1400px) {
+  .source-card .stat-strip[data-mods] .stat-row-sub .stat-item {
+    grid-template-columns: 2ch 4ch;
+  }
+}
+
+.beatmap-card .stat-strip[data-mods] .stat-item strong,
+.beatmap-card .stat-strip[data-mods] .stat-item[data-featured='true'] strong {
+  color: var(--accent-light);
+}
+
 .stat-row-sub .stat-item strong {
   color: var(--text);
   font-size: var(--font-size-control);

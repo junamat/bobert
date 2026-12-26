@@ -1,10 +1,13 @@
 import { ArrowSquareOut, Check, Clock, Copy, Metronome, Pause, Play, MagnifyingGlass, Star } from '@phosphor-icons/react'
-import { useState } from 'react'
+import { useContext, useRef, useState } from 'react'
 import type { FocusEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import { displayArtist, displayTitle, formatCount, formatDate, formatDifficultyStat, formatFixedNumber, formatLength, formatMatch, formatNumber, statusLabel } from '../../shared/format'
+import { applyMods } from '../../shared/mods'
 import { Stat } from '../../shared/ui/Stat'
 import type { BeatmapMetadata } from '../../shared/types'
 import { beatmapUrl, cardCoverUrl, coverUrl, userUrl } from '../../shared/urls'
+import { ModsContext } from './modsContext'
+import { useModStars } from './useModStars'
 import styles from './BeatmapCard.module.css'
 
 type CardProps = {
@@ -198,12 +201,17 @@ type BeatmapStatsProps = {
   children?: ReactNode
 }
 
-function BeatmapStats({ beatmap, variant, children }: BeatmapStatsProps) {
+function BeatmapStats({ beatmap: original, variant, children }: BeatmapStatsProps) {
+  const stripRef = useRef<HTMLDivElement>(null)
+  const beatmap = applyMods(original, useContext(ModsContext))
+  const { mods, stars, isError } = useModStars(original, stripRef)
+  const starText = stars === null && mods && !isError ? '…' : formatFixedNumber(stars, 2)
+
   return (
-    <div className={styles['stat-strip']}>
+    <div className={styles['stat-strip']} ref={stripRef} data-mods={mods || undefined}>
       {variant === 'result' ? <div className={styles['result-stat-separator']} aria-hidden="true" /> : null}
       <div className={`${styles['stat-row']} ${styles['stat-row-main']}`}>
-        <Stat className={styles['stat-item']} label={<Star aria-label="Star" />} value={formatFixedNumber(beatmap.stars, 2)} featured />
+        <Stat className={styles['stat-item']} label={<Star aria-label="Star" />} value={starText} featured />
         <Stat className={styles['stat-item']} label={<Clock aria-label="Length" />} value={formatLength(beatmap.total_length)} featured />
         <Stat className={styles['stat-item']} label={<Metronome aria-label="BPM" />} value={formatNumber(beatmap.bpm, 0)} featured />
       </div>

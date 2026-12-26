@@ -6,6 +6,7 @@ import logging
 import os
 import sqlite3
 import time
+from collections.abc import Awaitable, Callable
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,8 @@ TOKEN_REFRESH_SKEW_SECONDS = 300
 REQUEST_INTERVAL_SECONDS = 1.0
 MAX_PLAYS = 100
 PLAYS_TTL_SECONDS = 24 * 60 * 60
+STARS_TTL_SECONDS = 30 * 24 * 60 * 60
+MAX_WAITING_STARS = 40
 MAX_BACKOFF_SECONDS = 600.0
 
 
@@ -52,6 +55,10 @@ class OsuClient:
         self._backoff = 0.0
         self._metadata: dict[int, dict[str, Any]] = {}
         self._metadata_tasks: dict[int, asyncio.Task[dict[str, Any]]] = {}
+        # One star rating request at a time, so they never hold up searches or
+        # logins, which share the same request pace.
+        self._stars_lock = asyncio.Lock()
+        self._waiting_stars = 0
         self._plays = sqlite3.connect(plays_cache, isolation_level=None)
         self._plays.executescript(
             """
@@ -63,6 +70,14 @@ class OsuClient:
                 fetched_at INTEGER NOT NULL,
                 plays TEXT NOT NULL,
                 PRIMARY KEY (user_id, ruleset)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS star_ratings (
+                beatmap_id INTEGER NOT NULL,
+                ruleset TEXT NOT NULL,
+                mods TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL,
+                stars REAL NOT NULL,
+                PRIMARY KEY (beatmap_id, ruleset, mods)
             ) WITHOUT ROWID;
             """
         )
@@ -233,6 +248,47 @@ class OsuClient:
         )
         return plays[:limit]
 
+    def _cached_stars(self, beatmap_id: int, ruleset: str, mods: str) -> float | None:
+        row = self._plays.execute(
+            "SELECT stars FROM star_ratings WHERE beatmap_id = ? AND ruleset = ? AND mods = ? AND fetched_at > ?",
+            (beatmap_id, ruleset, mods, int(time.time()) - STARS_TTL_SECONDS),
+        ).fetchone()
+        return None if row is None else row[0]
+
+    async def star_rating(
+        self,
+        beatmap_id: int,
+        ruleset: str,
+        mods: list[str],
+        abandoned: Callable[[], Awaitable[bool]],
+    ) -> float | None:
+        """Official star rating with mods, or None if the caller left the queue."""
+        key = "".join(mods)
+        stars = self._cached_stars(beatmap_id, ruleset, key)
+        if stars is not None:
+            return stars
+        if self._waiting_stars >= MAX_WAITING_STARS:
+            raise OsuUnavailableError(5)
+        self._waiting_stars += 1
+        try:
+            async with self._stars_lock:
+                stars = self._cached_stars(beatmap_id, ruleset, key)
+                if stars is not None or await abandoned():
+                    return stars
+                data = await self._get(
+                    f"beatmaps/{int(beatmap_id)}/attributes",
+                    None,
+                    json={"ruleset": ruleset, "mods": mods},
+                )
+                stars = float(data["attributes"]["star_rating"])
+                self._plays.execute(
+                    "INSERT OR REPLACE INTO star_ratings VALUES (?, ?, ?, ?, ?)",
+                    (beatmap_id, ruleset, key, int(time.time()), stars),
+                )
+                return stars
+        finally:
+            self._waiting_stars -= 1
+
     async def favourites(
         self, user_id: int, ruleset: str, limit: int
     ) -> list[dict[str, Any]]:
@@ -259,21 +315,22 @@ class OsuClient:
         user = await self._get(f"users/@{username}", {})
         return {**parse_player(user), "playmode": user["playmode"]}
 
-    async def _get(self, path: str, params: Any) -> Any:
-        response = await self._request(path, params)
+    async def _get(self, path: str, params: Any, json: Any = None) -> Any:
+        response = await self._request(path, params, json=json)
         if response.status_code == 401:
-            response = await self._request(path, params, force=True)
+            response = await self._request(path, params, force=True, json=json)
         response.raise_for_status()
         return response.json()
 
     async def _request(
-        self, path: str, params: Any, force: bool = False
+        self, path: str, params: Any, force: bool = False, json: Any = None
     ) -> httpx.Response:
         token = await self._access_token(force)
         return await self._send(
-            "GET",
+            "GET" if json is None else "POST",
             f"https://osu.ppy.sh/api/v2/{path}",
             params=params,
+            json=json,
             headers={
                 "Authorization": f"Bearer {token}",
                 "x-api-version": OSU_API_VERSION,

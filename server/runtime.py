@@ -53,6 +53,10 @@ STATUS_GROUPS = {
     "loved": {"4", "loved"},
     "unranked": {"-2", "-1", "0", "graveyard", "wip", "pending"},
 }
+MAPPER_STATUS_GROUPS = {
+    "ranked": {"1", "2", "ranked", "approved"},
+    "loved": {"4", "loved"},
+}
 SEARCH_COLUMNS = [
     "id",
     "beatmapset_id",
@@ -123,6 +127,41 @@ def _release_date_expr() -> pl.Expr:
     )
 
 
+def mapper_names(beatmaps: pl.DataFrame) -> dict[str, list[str]]:
+    """Names of the mappers who host at least one map in each status group.
+
+    `creator` is the host of a set, but only as it was named back then. To join the
+    names of a renamed account, a name belongs to the account that owns most of its
+    sets. `user_id` can be a guest, so only sets with a single owner count.
+    """
+    hosts = (
+        beatmaps.drop_nulls(["creator", "user_id"])
+        .group_by("beatmapset_id")
+        .agg(
+            pl.col("creator").first(),
+            pl.col("user_id").first().alias("host"),
+            pl.col("user_id").n_unique().alias("owners"),
+        )
+        .filter(pl.col("owners") == 1)
+        .group_by("creator", "host")
+        .agg(pl.len().alias("sets"))
+        .filter(pl.col("sets") * 2 > pl.col("sets").sum().over("creator"))
+        .select("creator", "host")
+    )
+    names = {}
+    for group, accepted in MAPPER_STATUS_GROUPS.items():
+        creators = (
+            beatmaps.filter(_status_match_expr(accepted))
+            .select("creator")
+            .drop_nulls()
+            .unique()
+        )
+        ids = hosts.join(creators, on="creator", how="semi").select("host")
+        renamed = hosts.join(ids, on="host", how="semi").select("creator")
+        names[group] = pl.concat([creators, renamed]).unique()["creator"].to_list()
+    return names
+
+
 @dataclass(frozen=True, slots=True)
 class CachedEmbedding:
     beatmap_id: int
@@ -142,6 +181,7 @@ class Candidates:
     set_groups: np.ndarray
     filter_values: dict[str, np.ndarray]
     status_groups: dict[str, np.ndarray]
+    mapper_groups: dict[str, np.ndarray]
     release_dates: np.ndarray
 
     @classmethod
@@ -151,6 +191,7 @@ class Candidates:
         penalties: np.ndarray,
         metadata: pl.DataFrame,
         scorer: Scorer,
+        mappers: dict[str, list[str]],
     ) -> Candidates:
         set_ids = metadata["beatmapset_id"].fill_null(-1).to_numpy().astype(np.int64)
         columns = metadata.select(
@@ -161,6 +202,13 @@ class Candidates:
             *(
                 _status_match_expr(accepted).alias(group)
                 for group, accepted in STATUS_GROUPS.items()
+            ),
+            *(
+                (
+                    pl.col("creator").is_in(mappers[group]).fill_null(False)
+                    | _status_match_expr(accepted)
+                ).alias(f"{group}_mapper")
+                for group, accepted in MAPPER_STATUS_GROUPS.items()
             ),
             _release_date_expr().alias("release_date"),
         )
@@ -176,6 +224,10 @@ class Candidates:
                 column: columns[column].to_numpy() for column in FILTER_RANGES
             },
             status_groups={group: columns[group].to_numpy() for group in STATUS_GROUPS},
+            mapper_groups={
+                group: columns[f"{group}_mapper"].to_numpy()
+                for group in MAPPER_STATUS_GROUPS
+            },
             release_dates=columns["release_date"].to_numpy(),
         )
 
@@ -202,6 +254,10 @@ class Candidates:
                 eligible &= self.filter_values[column] <= maximum
         if filters.status:
             eligible &= self.status_mask(filters.status.lower())
+        if filters.ranked_mapper:
+            eligible &= self.mapper_groups["ranked"]
+        if filters.loved_mapper:
+            eligible &= self.mapper_groups["loved"]
         if filters.min_date:
             eligible &= self.release_dates >= month_start_us(filters.min_date)
         if filters.max_date:
@@ -349,6 +405,11 @@ class Catalog:
         self._strains_join = strains.select(
             pl.col("beatmap_id").alias("id"), "actual_stars"
         ).lazy()
+        self.mappers = mapper_names(
+            pl.scan_parquet(BEATMAPS_PATH)
+            .select("beatmapset_id", "user_id", "creator", "status", "ranked")
+            .collect()
+        )
 
     def source_modes(self) -> pl.DataFrame:
         return pl.scan_parquet(BEATMAPS_PATH).select("id", "mode").collect()
@@ -381,6 +442,7 @@ class Runtime:
 
         self.strain_ids = catalog.strain_ids
         self.strain_stars = catalog.strain_stars
+        self.mappers = catalog.mappers
         beatmaps = catalog.mode_beatmaps(MODES[self.mode].label)
         defaults = (
             beatmaps.filter(
@@ -427,6 +489,7 @@ class Runtime:
             self.index.penalties,
             self.static_metadata,
             self.index.scorer,
+            self.mappers,
         )
         self.fallback_defaults = [
             self.public_summary(int(row["id"]), row)
@@ -494,6 +557,7 @@ class Runtime:
                 * np.array([entry.density for entry in cached], dtype=np.float32),
                 metadata,
                 self.index.scorer,
+                self.mappers,
             )
 
     @property
