@@ -22,6 +22,7 @@ import { PlayGroupTabs } from './PlayGroupTabs'
 import { RecommendForm } from './RecommendForm'
 import { FileBeatmapCard, SourceBeatmapCard } from './BeatmapCard'
 import { LoadingResultsList, ResultsList } from './ResultsList'
+import { rememberTopPlays } from './topPlays'
 import cardStyles from './BeatmapCard.module.css'
 import listStyles from './ResultsList.module.css'
 import styles from './RecommendPage.module.css'
@@ -204,6 +205,7 @@ function Recommendations() {
 
   function selectGroup(index: number | null) {
     exitResults()
+    rememberTopPlays(index === null)
     void navigate({ search: { ...search, group: index ?? 'none' }, replace: true })
   }
 
