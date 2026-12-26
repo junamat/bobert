@@ -343,9 +343,7 @@ class SQLiteCache:
                 conn.execute("DROP TABLE IF EXISTS embeddings")
                 conn.execute("DROP TABLE IF EXISTS unavailable_beatmaps")
                 conn.execute("DROP TABLE IF EXISTS syncs")
-                conn.execute(
-                    "DELETE FROM cache_metadata WHERE key = 'removals_checked_through'"
-                )
+                conn.execute("DELETE FROM cache_metadata WHERE key = 'checked_through'")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS embeddings (beatmap_id INTEGER PRIMARY KEY, embedding BLOB NOT NULL, density REAL NOT NULL, metadata_json TEXT NOT NULL, created_at INTEGER NOT NULL)"
             )
@@ -424,19 +422,19 @@ class SQLiteCache:
             return {beatmap_id for (beatmap_id,) in rows}
 
     @property
-    def removals_checked_through(self) -> int:
+    def checked_through(self) -> int:
         """Newest map of those already checked, by their ids, to still be in osu!."""
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT value FROM cache_metadata WHERE key = 'removals_checked_through'"
+                "SELECT value FROM cache_metadata WHERE key = 'checked_through'"
             ).fetchone()
         return 0 if row is None else int(row[0])
 
-    @removals_checked_through.setter
-    def removals_checked_through(self, beatmap_id: int) -> None:
+    @checked_through.setter
+    def checked_through(self, beatmap_id: int) -> None:
         with self._connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO cache_metadata (key, value) VALUES ('removals_checked_through', ?)",
+                "INSERT OR REPLACE INTO cache_metadata (key, value) VALUES ('checked_through', ?)",
                 (str(beatmap_id),),
             )
 
@@ -634,12 +632,14 @@ class Runtime:
         with self._dynamic_lock:
             self._hide_removed(beatmap_ids)
 
-    def removable_maps(self) -> list[int]:
-        """Indexed maps to check for removal. Ranked and loved ones cannot be deleted
-        by their mappers."""
-        rows = (self.static.set_ids != -1) & ~self.settled
-        ids = np.sort(self.static.ids[rows])
-        return ids[ids > self.cache.removals_checked_through].tolist()
+    def maps_to_check(self) -> list[int]:
+        """Indexed maps left to check for changes. Ranked ones are final, and cannot be
+        deleted by their mappers. Loved ones are ranked in rare cases."""
+        ranked = self.static_metadata.select(
+            _status_match_expr(MAPPER_STATUS_GROUPS["ranked"])
+        )[:, 0].to_numpy()
+        ids = np.sort(self.static.ids[(self.static.set_ids != -1) & ~ranked])
+        return ids[ids > self.cache.checked_through].tolist()
 
     def _replaces_static(self, entry: CachedEmbedding) -> bool:
         row = self.static_index[entry.beatmap_id]
@@ -1137,9 +1137,9 @@ def same_file(known: dict[str, Any], metadata: dict[str, Any]) -> bool:
 
 
 def is_current(known: dict[str, Any], metadata: dict[str, Any]) -> bool:
-    """Whether known metadata has the latest file, and the final status if any."""
+    """Whether known metadata has the latest file and status."""
     return same_file(known, metadata) and (
-        not _settled(metadata) or str(known.get("status")) == str(metadata["status"])
+        str(known.get("status")) == str(metadata["status"])
     )
 
 

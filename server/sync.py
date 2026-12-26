@@ -50,7 +50,9 @@ OVERLAP = timedelta(days=14)
 GRAVEYARD_AGE = timedelta(days=28)
 GRAVEYARD_OVERLAP = timedelta(days=3)
 BATCH_SIZE = 25
-REMOVAL_CHECK_MAPS = 20 * METADATA_BATCH_SIZE
+CHECK_MAPS = 20 * METADATA_BATCH_SIZE
+CHECK_INTERVAL = timedelta(days=30)
+MAP_CHECK = "check"
 
 
 class StarCalculator:
@@ -141,7 +143,7 @@ async def catch_up(registry: RuntimeRegistry, osu: OsuClient) -> None:
     steps = [
         lambda: sync_maps(registry, osu),
         lambda: backfill_maps(registry, osu, failed),
-        lambda: hide_removed_maps(registry, osu),
+        lambda: check_maps(registry, osu),
         lambda: backfill_stars(registry, osu, failed),
     ]
     pending, last_attempt = steps, False
@@ -243,37 +245,67 @@ def is_permanent(error: Exception) -> bool:
     )
 
 
-async def missing_in_osu(osu: OsuClient, beatmap_ids: Iterable[int]) -> list[int]:
-    missing: list[int] = []
+async def find_in_osu(
+    osu: OsuClient, beatmap_ids: Iterable[int]
+) -> dict[int, dict[str, Any]]:
+    found: dict[int, dict[str, Any]] = {}
     for ids in batched(beatmap_ids, METADATA_BATCH_SIZE):
-        metadata = await osu.patiently(osu.metadata_batch, ids)
-        found = {beatmap["id"] for beatmap in metadata}
-        missing.extend(beatmap_id for beatmap_id in ids if beatmap_id not in found)
-    return missing
+        for metadata in await osu.patiently(osu.metadata_batch, ids):
+            found[metadata["id"]] = metadata
+    return found
 
 
-async def hide_removed_maps(registry: RuntimeRegistry, osu: OsuClient) -> int:
-    """Leave the indexed maps that were deleted from osu! out of the searches."""
-    removed = 0
-    for mode, runtime in registry.runtimes.items():
-        maps = await run_in_threadpool(runtime.removable_maps)
-        log.info("removal check of %s: %d maps to check", mode, len(maps))
-        for position, ids in enumerate(batched(maps, REMOVAL_CHECK_MAPS), start=1):
-            # Asked twice, not to hide a map because of an incomplete answer.
-            missing = await missing_in_osu(osu, await missing_in_osu(osu, ids))
-            await run_in_threadpool(runtime.remove, missing)
-            runtime.cache.removals_checked_through = ids[-1]
-            removed += len(missing)
-            if position % 20 == 0:
-                log.info(
-                    "removal check of %s: %d of %d, removed=%d",
-                    mode,
-                    position * REMOVAL_CHECK_MAPS,
-                    len(maps),
-                    removed,
+async def missing_in_osu(osu: OsuClient, beatmap_ids: Iterable[int]) -> list[int]:
+    beatmap_ids = list(beatmap_ids)
+    found = await find_in_osu(osu, beatmap_ids)
+    return [beatmap_id for beatmap_id in beatmap_ids if beatmap_id not in found]
+
+
+async def check_maps(registry: RuntimeRegistry, osu: OsuClient) -> Counter[str]:
+    """Ask osu! about the indexed maps that are not ranked, every
+    `CHECK_INTERVAL`. Those deleted are left out of the searches, and those with
+    another status or a newer file are updated."""
+    calculator = StarCalculator(osu)
+    counts: Counter[str] = Counter()
+    batches = Batches(registry)
+    try:
+        for mode, runtime in registry.runtimes.items():
+            last = await run_in_threadpool(runtime.cache.last_sync, MAP_CHECK)
+            if last is not None and datetime.now(UTC) - last < CHECK_INTERVAL:
+                continue
+            maps = await run_in_threadpool(runtime.maps_to_check)
+            log.info("map check of %s: %d maps to check", mode, len(maps))
+            for position, ids in enumerate(batched(maps, CHECK_MAPS), start=1):
+                found = await find_in_osu(osu, ids)
+                # Asked twice, not to hide a map because of an incomplete answer.
+                missing = await missing_in_osu(
+                    osu, [beatmap_id for beatmap_id in ids if beatmap_id not in found]
                 )
-    log.info("removal check done removed=%d", removed)
-    return removed
+                await run_in_threadpool(runtime.remove, missing)
+                counts["removed"] += len(missing)
+                for metadata in found.values():
+                    if metadata_mode(metadata) == mode:
+                        batches.append(
+                            mode, await sync_map(runtime, calculator, metadata, counts)
+                        )
+                await batches.flush()
+                runtime.cache.checked_through = ids[-1]
+                if position % 20 == 0:
+                    log.info(
+                        "map check of %s: %d of %d, %s",
+                        mode,
+                        position * CHECK_MAPS,
+                        len(maps),
+                        dict(counts),
+                    )
+            await run_in_threadpool(
+                runtime.cache.mark_synced, MAP_CHECK, datetime.now(UTC)
+            )
+            runtime.cache.checked_through = 0
+    finally:
+        await batches.flush(final=True)
+    log.info("map check done %s", dict(counts))
+    return counts
 
 
 async def backfill_stars(
