@@ -1,6 +1,7 @@
-"""What osu! says about the song of each mapset, to filter by it: its genre, language
-and tags, whether a featured artist licensed it, and whether it is explicit, was taken
-down, or is by an artist who does not allow osu! to use their music."""
+"""What osu! says about the song of each mapset, to filter by it: its title, artist,
+source, genre, language and tags, whether a featured artist licensed it, and whether it
+is explicit, was taken down, or is by an artist who does not allow osu! to use their
+music."""
 
 from __future__ import annotations
 
@@ -61,6 +62,11 @@ CREATE TABLE IF NOT EXISTS songs (
     fetched_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS songs_by_date ON songs (fetched_at);
+-- Apart from the songs, so that older versions of the server can still write to these.
+CREATE TABLE IF NOT EXISTS song_titles (
+    beatmapset_id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS disallowed_artists (name TEXT PRIMARY KEY);
 """
 DISALLOWED_URL = (
@@ -81,17 +87,17 @@ DISALLOWED_ARTISTS = (
     "NOMA",
 )
 RELOAD_SECONDS = 10 * 60
-TAG_TERM = re.compile(r'(-?)(?:"([^"]*)"|([^\s,"]+))')
+TEXT_TERM = re.compile(r'(-?)(?:"([^"]*)"|([^\s,"]+))')
 
 
 def store_songs(conn: sqlite3.Connection, beatmapsets: Iterable[dict]) -> None:
     now = int(time.time())
-    rows = {}
+    rows, titles = {}, {}
     for beatmapset in beatmapsets:
         if "genre_id" not in beatmapset:
             continue
         availability = beatmapset.get("availability") or {}
-        artists = (beatmapset.get("artist"), beatmapset.get("artist_unicode"))
+        titles[beatmapset["id"]] = _both_names(beatmapset, "title")
         rows[beatmapset["id"]] = (
             beatmapset["id"],
             beatmapset["genre_id"] or 1,
@@ -102,7 +108,7 @@ def store_songs(conn: sqlite3.Connection, beatmapsets: Iterable[dict]) -> None:
                 availability.get("download_disabled")
                 or availability.get("more_information")
             ),
-            " / ".join(dict.fromkeys(filter(None, artists))),
+            _both_names(beatmapset, "artist"),
             beatmapset.get("source") or "",
             beatmapset.get("tags") or "",
             now,
@@ -111,11 +117,20 @@ def store_songs(conn: sqlite3.Connection, beatmapsets: Iterable[dict]) -> None:
         "INSERT OR REPLACE INTO songs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         rows.values(),
     )
+    conn.executemany("INSERT OR REPLACE INTO song_titles VALUES (?, ?)", titles.items())
+
+
+def _both_names(beatmapset: dict, field: str) -> str:
+    """The romanised name and the original one, if they differ."""
+    names = (beatmapset.get(field), beatmapset.get(f"{field}_unicode"))
+    return " / ".join(dict.fromkeys(filter(None, names)))
 
 
 def stored_sets(conn: sqlite3.Connection, since: float) -> set[int]:
     rows = conn.execute(
-        "SELECT beatmapset_id FROM songs WHERE fetched_at >= ?", (since,)
+        "SELECT beatmapset_id FROM songs JOIN song_titles USING (beatmapset_id) "
+        "WHERE fetched_at >= ?",
+        (since,),
     )
     return {row[0] for row in rows}
 
@@ -157,15 +172,22 @@ def disallowed_expr(names: Collection[str]) -> pl.Expr:
     return matches & ~pl.col("featured").cast(pl.Boolean)
 
 
-def parse_tags(value: str) -> list[tuple[bool, str]]:
+def parse_terms(value: str) -> list[tuple[bool, str]]:
     """Terms to look for, and whether each one has to be there: `term`, `"two words"`
     or `-term`."""
     terms = []
-    for excluded, phrase, word in TAG_TERM.findall(value.lower()):
+    for excluded, phrase, word in TEXT_TERM.findall(value.lower()):
         term = " ".join((phrase or word).split())
         if term:
             terms.append((not excluded, term))
     return terms
+
+
+def _contains(names: pl.Series, term: str) -> np.ndarray:
+    """Names with a word that starts with the term. Words in scripts written without
+    spaces, such as Japanese, are found anywhere."""
+    start = r"(?:^|[^a-z0-9])" if term[0].isascii() and term[0].isalnum() else ""
+    return names.str.contains(start + re.escape(term)).to_numpy()
 
 
 @dataclass(frozen=True)
@@ -177,6 +199,10 @@ class LoadedSongs:
     explicit: np.ndarray
     unavailable: np.ndarray
     disallowed: np.ndarray
+    # In lower case.
+    titles: pl.Series
+    artists: pl.Series
+    sources: pl.Series
     tags: pl.Series
 
 
@@ -212,7 +238,10 @@ class Songs:
     def _read(conn: sqlite3.Connection, names: Collection[str]) -> LoadedSongs:
         flags = ("featured", "explicit", "unavailable")
         columns = ("beatmapset_id", "genre", "language", *flags, "artist", "source")
-        query = f"SELECT {', '.join(columns)}, tags FROM songs ORDER BY beatmapset_id"
+        query = (
+            f"SELECT {', '.join(columns)}, tags, coalesce(title, '') FROM songs "
+            "LEFT JOIN song_titles USING (beatmapset_id) ORDER BY beatmapset_id"
+        )
         rows = pl.DataFrame(
             conn.execute(query).fetchall(),
             schema={
@@ -220,13 +249,14 @@ class Songs:
                 "genre": pl.UInt8,
                 "language": pl.UInt8,
                 **dict.fromkeys(flags, pl.UInt8),
-                **dict.fromkeys(("artist", "source", "tags"), pl.String),
+                **dict.fromkeys(("artist", "source", "tags", "title"), pl.String),
             },
             orient="row",
         )
         rows = rows.select(
-            pl.exclude("artist", "source", "tags"),
+            pl.exclude("artist", "source", "tags", "title"),
             disallowed_expr(names).alias("disallowed"),
+            pl.col("artist", "source", "title").str.to_lowercase(),
             # Every tag follows a space, to look for the start of a tag.
             (" " + pl.col("tags").str.to_lowercase()).alias("tags"),
         )
@@ -238,15 +268,27 @@ class Songs:
             explicit=rows["explicit"].to_numpy() > 0,
             unavailable=rows["unavailable"].to_numpy() > 0,
             disallowed=rows["disallowed"].to_numpy(),
+            titles=rows["title"].rechunk(),
+            artists=rows["artist"].rechunk(),
+            sources=rows["source"].rechunk(),
             tags=rows["tags"].rechunk(),
         )
 
     def match(self, filters: Any, groups: list[np.ndarray]) -> list[np.ndarray | None]:
         """Which maps have a song that passes the filters, by the ids of their sets.
         Songs still unknown only pass if nothing in particular is looked for."""
-        terms = parse_tags(filters.tags or "")
+        titles = parse_terms(filters.title or "")
+        artists = parse_terms(filters.artist or "")
+        sources = parse_terms(filters.source or "")
+        tags = parse_terms(filters.tags or "")
         sought = bool(
-            filters.featured_artist or filters.genres or filters.languages or terms
+            filters.featured_artist
+            or filters.genres
+            or filters.languages
+            or titles
+            or artists
+            or sources
+            or tags
         )
         if not (
             sought
@@ -271,7 +313,15 @@ class Songs:
             known &= np.isin(songs.genres, filters.genres)
         if filters.languages:
             known &= np.isin(songs.languages, filters.languages)
-        for included, term in terms:
+        for names, terms in (
+            (songs.titles, titles),
+            (songs.artists, artists),
+            (songs.sources, sources),
+        ):
+            for included, term in terms:
+                found = _contains(names, term)
+                known &= found if included else ~found
+        for included, term in tags:
             found = songs.tags.str.contains(f" {term}", literal=True).to_numpy()
             known &= found if included else ~found
         return [wanted[self._rows(songs.ids, set_ids)] for set_ids in groups]

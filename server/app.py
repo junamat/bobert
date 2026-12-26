@@ -94,6 +94,9 @@ class RecommendFilters(BaseModel):
     hide_disallowed: bool = False
     genres: list[int] = Field(default_factory=list, max_length=len(GENRES))
     languages: list[int] = Field(default_factory=list, max_length=len(LANGUAGES))
+    title: str | None = Field(default=None, max_length=100)
+    artist: str | None = Field(default=None, max_length=100)
+    source: str | None = Field(default=None, max_length=100)
     tags: str | None = Field(default=None, max_length=100)
     # The ranges above apply to the stats with these mods.
     mods: str | None = Field(default=None, pattern=MODS_PATTERN)

@@ -1,13 +1,44 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { Hash, MusicNotes, Translate, VinylRecord } from '@phosphor-icons/react'
+import { FilmSlate, Hash, MicrophoneStage, MusicNotes, TextT, Translate, VinylRecord } from '@phosphor-icons/react'
 import { FilterPopover } from './FilterPopover'
-import { maxTags } from './filters'
+import { maxText } from './filters'
 import type { RecommendSearch } from './filters'
 import { genres, languages, songFlags } from './songs'
 import formStyles from './RecommendForm.module.css'
 import extraStyles from './ExtraControls.module.css'
 import styles from './SongFilters.module.css'
+
+const textFilters = [
+  {
+    key: 'title',
+    label: 'Title',
+    mark: <TextT />,
+    placeholder: 'night of nights',
+    hint: 'Songs with all of these words in the title, romanised or original. Use quotes for phrases, “tv size”, and a minus to leave words out, -remix.',
+  },
+  {
+    key: 'artist',
+    label: 'Artist',
+    mark: <MicrophoneStage />,
+    placeholder: 'camellia',
+    hint: 'Songs with all of these words in the artist, romanised or original. Use quotes for phrases, “hatsune miku”, and a minus to leave words out, -cover.',
+  },
+  {
+    key: 'source',
+    label: 'Source',
+    mark: <FilmSlate />,
+    placeholder: 'blue archive',
+    hint: 'Songs from this game, anime or other work. Use quotes for phrases, “blue archive”, and a minus to leave words out, -movie.',
+  },
+  {
+    key: 'tags',
+    label: 'Tags',
+    mark: <Hash />,
+    placeholder: 'touhou instrumental',
+    hint: 'Maps with all of these tags. Use quotes for phrases, “drum and bass”, and a minus to leave tags out, -remix.',
+  },
+] as const
 
 type SongFiltersProps = {
   search: RecommendSearch
@@ -46,7 +77,15 @@ export function SongFilters({ search, onFiltersChange }: SongFiltersProps) {
         selected={search.languages ?? []}
         onSelect={(selected) => onFiltersChange({ ...search, languages: selected.length ? selected : undefined })}
       />
-      <TagsFilter key={search.tags} value={search.tags} onValueCommit={(tags) => onFiltersChange({ ...search, tags })} />
+      {textFilters.map(({ key, ...filter }) => (
+        <TextFilter
+          key={`${key}:${search[key] ?? ''}`}
+          filterKey={key}
+          {...filter}
+          value={search[key]}
+          onValueCommit={(value) => onFiltersChange({ ...search, [key]: value })}
+        />
+      ))}
     </div>
   )
 }
@@ -100,22 +139,32 @@ function OptionsFilter<Value extends string | number>({ filterKey, label, mark, 
   )
 }
 
-function TagsFilter({ value, onValueCommit }: { value: string | undefined; onValueCommit: (tags: string | undefined) => void }) {
+type TextFilterProps = {
+  filterKey: string
+  label: string
+  mark: ReactNode
+  placeholder: string
+  hint: string
+  value: string | undefined
+  onValueCommit: (value: string | undefined) => void
+}
+
+function TextFilter({ filterKey, label, mark, placeholder, hint, value, onValueCommit }: TextFilterProps) {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState(value ?? '')
 
   function commit() {
-    const tags = draft.trim() || undefined
-    if (tags !== value) onValueCommit(tags)
+    const text = draft.trim() || undefined
+    if (text !== value) onValueCommit(text)
   }
 
   return (
     <div className={extraStyles['control']}>
       <FilterPopover
-        filterKey="tags"
-        label="Tags"
-        mark={<Hash />}
-        display={value ?? 'Tags'}
+        filterKey={filterKey}
+        label={label}
+        mark={mark}
+        display={value ?? label}
         active={value !== undefined}
         open={open}
         onOpenChange={(next) => {
@@ -126,11 +175,11 @@ function TagsFilter({ value, onValueCommit }: { value: string | undefined; onVal
         popupClassName={styles['wide-popover']}
       >
         <input
-          className={`${formStyles['range-input']} ${styles['tags-input']}`}
+          className={`${formStyles['range-input']} ${styles['text-input']}`}
           value={draft}
-          maxLength={maxTags}
-          placeholder="touhou instrumental"
-          aria-label="Tags"
+          maxLength={maxText}
+          placeholder={placeholder}
+          aria-label={label}
           autoFocus
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -142,7 +191,7 @@ function TagsFilter({ value, onValueCommit }: { value: string | undefined; onVal
           }}
         />
         <p className={extraStyles['preset-hint']}>
-          Maps with all of these tags. Use quotes for phrases, “drum and bass”, and a minus to leave tags out, -remix.
+          {hint}
         </p>
       </FilterPopover>
     </div>

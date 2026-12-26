@@ -7,11 +7,13 @@ import { genres, languages } from './songs'
 
 export const maxBeatmaps = 10
 export const topK = 100
-export const maxTags = 100
+export const maxText = 100
 export const statuses = ['ranked', 'loved', 'unranked'] as const
 
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional().catch(undefined)
 const flagSchema = z.literal(true).optional().catch(undefined)
+/** Words to look for. The router reads the ones made of digits as a number. */
+const textSchema = z.preprocess((value) => typeof value === 'number' ? String(value) : value, z.string().trim().min(1).max(maxText).optional()).catch(undefined)
 const numberSchema = z.number().finite().nonnegative().optional().catch(undefined)
 
 /** Ids chosen among some options, in the order of these. */
@@ -36,7 +38,10 @@ export const recommendSearchSchema = z.object({
   hideDisallowed: flagSchema,
   genres: idsSchema(genres),
   languages: idsSchema(languages),
-  tags: z.preprocess((value) => typeof value === 'number' ? String(value) : value, z.string().trim().min(1).max(maxTags).optional()).catch(undefined),
+  title: textSchema,
+  artist: textSchema,
+  source: textSchema,
+  tags: textSchema,
   mods: z.string().regex(/^(EZ|HR|HD|DT|HT|FL)+$/).optional().catch(undefined),
   minDate: monthSchema,
   maxDate: monthSchema,
@@ -78,6 +83,9 @@ export function buildFilters(search: RecommendSearch): RecommendFilters {
     hide_disallowed: search.hideDisallowed ?? false,
     genres: search.genres ?? [],
     languages: search.languages ?? [],
+    title: search.title ?? null,
+    artist: search.artist ?? null,
+    source: search.source ?? null,
     tags: search.tags ?? null,
     mods: searchedMods(search) ?? null,
   }

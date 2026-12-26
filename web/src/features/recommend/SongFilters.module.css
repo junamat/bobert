@@ -24,6 +24,6 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.wide-popover .tags-input {
+.wide-popover .text-input {
   text-align: left;
 }

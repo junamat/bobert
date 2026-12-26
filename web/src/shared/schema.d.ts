@@ -529,6 +529,12 @@ export interface components {
             genres?: number[];
             /** Languages */
             languages?: number[];
+            /** Title */
+            title?: string | null;
+            /** Artist */
+            artist?: string | null;
+            /** Source */
+            source?: string | null;
             /** Tags */
             tags?: string | null;
             /** Mods */
