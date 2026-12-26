@@ -25,6 +25,19 @@
 - `runs/<name>/{std,taiko,catch,mania}/`: `config.json`, `model.safetensors`, `embeddings.parquet`, `search.bin`
 - `configs/`: base training configs (`configs/local*.yaml` is gitignored)
 
+## Merging the added maps
+
+The server keeps the maps it adds apart from the index. `server/merge.py` writes a
+copy of the index and the catalog with them merged in, and changes nothing in use:
+
+```sh
+python -m server.merge OUTPUT  # writes OUTPUT/run and OUTPUT/data
+```
+
+Rebuild the search file of the new run with `scripts/search_catalog.py`, then point
+`BOBERT_RUN_DIR` and `BOBERT_DATA_DIR` to the new directories and restart the server.
+Keep its cache: maps already merged are ignored there.
+
 ## Releases
 
 ```sh

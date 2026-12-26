@@ -15,8 +15,9 @@ RUN uv sync --frozen --no-default-groups --group serve --no-install-project --no
 
 COPY core ./core
 COPY server ./server
+COPY scripts ./scripts
 
-RUN chmod -R a+rX core server
+RUN chmod -R a+rX core server scripts
 
 RUN useradd --uid 10001 --create-home bobert && mkdir -p /app/cache && chown bobert:bobert /app/cache
 
