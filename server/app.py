@@ -53,6 +53,7 @@ from server.runtime import (
     metadata_complete,
     metadata_mode,
 )
+from server.songs import GENRES, LANGUAGES
 from server.sync import BACKFILL, SYNC_HOURS, update_maps
 from server.upload import MAX_FILE_BYTES, describe, file_stars
 
@@ -87,8 +88,29 @@ class RecommendFilters(BaseModel):
     exclude_same_set: bool = True
     ranked_mapper: bool = False
     loved_mapper: bool = False
+    featured_artist: bool = False
+    hide_explicit: bool = False
+    hide_unavailable: bool = False
+    hide_disallowed: bool = False
+    genres: list[int] = Field(default_factory=list, max_length=len(GENRES))
+    languages: list[int] = Field(default_factory=list, max_length=len(LANGUAGES))
+    tags: str | None = Field(default=None, max_length=100)
     # The ranges above apply to the stats with these mods.
     mods: str | None = Field(default=None, pattern=MODS_PATTERN)
+
+    @field_validator("genres")
+    @classmethod
+    def check_genres(cls, value: list[int]) -> list[int]:
+        if not GENRES.keys() >= set(value):
+            raise ValueError("unknown genre")
+        return value
+
+    @field_validator("languages")
+    @classmethod
+    def check_languages(cls, value: list[int]) -> list[int]:
+        if not LANGUAGES.keys() >= set(value):
+            raise ValueError("unknown language")
+        return value
 
     @field_validator("mods")
     @classmethod

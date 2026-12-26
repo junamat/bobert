@@ -35,6 +35,7 @@ from core.index import (
 from core.model import BobertEncoder
 from core.modes import MIN_OBJECTS, MODES
 from server.modstats import ModStars, parse_mods, scale_stats
+from server.songs import Songs
 
 RUN_DIR = Path(os.getenv("BOBERT_RUN_DIR", "/app/runs/current"))
 DATA_DIR = Path(os.getenv("BOBERT_DATA_DIR", "/app/data"))
@@ -258,6 +259,7 @@ class Candidates:
         source_ids: list[int],
         source_set_ids: list[int],
         stats: dict[str, np.ndarray],
+        songs: np.ndarray | None = None,
     ) -> np.ndarray:
         eligible = (self.set_ids != -1) & ~np.isin(self.ids, source_ids)
         if filters.exclude_same_set:
@@ -275,6 +277,8 @@ class Candidates:
             eligible &= self.mapper_groups["ranked"]
         if filters.loved_mapper:
             eligible &= self.mapper_groups["loved"]
+        if songs is not None:
+            eligible &= songs
         if filters.min_date:
             eligible &= self.release_dates >= month_start_us(filters.min_date)
         if filters.max_date:
@@ -600,6 +604,7 @@ class Runtime:
         self.mod_stars = ModStars(
             CACHE_DB.with_name("plays.sqlite"), MODES[self.mode].label
         )
+        self.songs = Songs(CACHE_DB.with_name("plays.sqlite"))
         self.artifacts = artifacts
         self._model = None
 
@@ -774,10 +779,14 @@ class Runtime:
     def indexed_maps(self) -> pl.DataFrame:
         """Maps to search in: those added to the index, then its ranked and loved ones,
         then the rest, each by their favourites."""
-        columns = {"id": pl.Int64, "difficulty_rating": pl.Float64}
+        columns = {
+            "id": pl.Int64,
+            "beatmapset_id": pl.Int64,
+            "difficulty_rating": pl.Float64,
+        }
         added = pl.DataFrame(
             [
-                (entry.metadata["id"], entry.metadata["difficulty_rating"])
+                tuple(entry.metadata[name] for name in columns)
                 for entry in list(self._dynamic_entries.values())
             ],
             schema=columns,
@@ -917,12 +926,14 @@ class Runtime:
         count = wanted + COPY_CANDIDATES if distinct else wanted
         best_by_set: dict[int, tuple[float, Candidates, int]] = {}
         dynamic = self.dynamic
-        for candidates, stats in zip(
-            (self.static, dynamic), self._filter_stats(filters, dynamic)
+        groups = [self.static, *([] if dynamic is None else [dynamic])]
+        songs = self.songs.match(filters, [group.set_ids for group in groups])
+        for candidates, stats, allowed in zip(
+            groups, self._filter_stats(filters, dynamic), songs
         ):
-            if candidates is None:
-                continue
-            eligible = candidates.eligible(filters, source_ids, source_set_ids, stats)
+            eligible = candidates.eligible(
+                filters, source_ids, source_set_ids, stats, allowed
+            )
             rows, scores = candidates.best_per_set(query_embedding, eligible, count)
             for row, score in zip(rows.tolist(), scores.tolist()):
                 set_id = int(candidates.set_ids[row])

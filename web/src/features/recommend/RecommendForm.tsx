@@ -12,6 +12,7 @@ import { DateRangeFilter } from './DateRangeFilter'
 import { ExtraControls } from './ExtraControls'
 import { KeyFilter, RangeFilter } from './RangeFilter'
 import { rangeFilters } from './rangeFilters'
+import { SongFilters } from './SongFilters'
 import { StatusFilter } from './StatusFilter'
 import styles from './RecommendForm.module.css'
 
@@ -193,6 +194,7 @@ export function RecommendForm({ search, fileName, onFile, sources, unavailableBe
         <FilterControls search={search} onFiltersChange={onFiltersChange} onReset={resetForm} />
       </div>
       <ExtraControls search={search} onFiltersChange={onFiltersChange} onModsChange={onModsChange} onReset={resetForm} onFile={onFile} />
+      <SongFilters search={search} onFiltersChange={onFiltersChange} />
     </form>
   )
 }

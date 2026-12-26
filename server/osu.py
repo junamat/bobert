@@ -16,6 +16,14 @@ from urllib.parse import urlencode
 import httpx
 
 from core.osu import is_osu_file
+from server.songs import (
+    DISALLOWED_URL,
+    SCHEMA,
+    parse_disallowed,
+    store_disallowed,
+    store_songs,
+    stored_sets,
+)
 
 log = logging.getLogger("uvicorn.error")
 
@@ -102,6 +110,7 @@ class OsuClient:
                 ON star_ratings (ruleset, mods, stars);
             """
         )
+        self._plays.executescript(SCHEMA)
 
     async def _pace(self) -> None:
         async with self._pace_lock:
@@ -260,6 +269,7 @@ class OsuClient:
             if cursor:
                 params["cursor_string"] = cursor
             page = await self.patiently(self._get, "beatmapsets/search", params)
+            store_songs(self._plays, page["beatmapsets"])
             for beatmapset in page["beatmapsets"]:
                 if datetime.fromisoformat(beatmapset[date]) < since:
                     return
@@ -446,8 +456,20 @@ class OsuClient:
         """Metadata of up to `METADATA_BATCH_SIZE` maps, without the removed ones."""
         await self._let_visitors_pass()
         data = await self._get("beatmaps", [("ids[]", i) for i in beatmap_ids])
+        store_songs(self._plays, [b["beatmapset"] for b in data["beatmaps"]])
         found = [parse_beatmap_metadata(beatmap) for beatmap in data["beatmaps"]]
         return [metadata for metadata in found if not metadata.get("deleted_at")]
+
+    def songs_known_since(self, date: float) -> set[int]:
+        return stored_sets(self._plays, date)
+
+    async def update_disallowed_artists(self) -> None:
+        response = await self.client.get(DISALLOWED_URL)
+        response.raise_for_status()
+        names = parse_disallowed(response.text)
+        if not names:
+            raise ValueError("no disallowed artists in the osu! wiki")
+        store_disallowed(self._plays, names)
 
     async def _let_visitors_pass(self) -> None:
         """Leave the whole request rate to the star ratings someone is waiting for."""

@@ -1,0 +1,29 @@
+.song-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-md) var(--space-lg);
+}
+
+.popover {
+  width: 190px;
+  padding: var(--space-md);
+}
+
+.wide-popover {
+  width: min(290px, calc(100vw - 24px));
+  padding: var(--space-md);
+}
+
+.options {
+  display: grid;
+  gap: var(--space-xs);
+}
+
+.options[data-wide] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.wide-popover .tags-input {
+  text-align: left;
+}

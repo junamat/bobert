@@ -50,9 +50,12 @@ OVERLAP = timedelta(days=14)
 GRAVEYARD_AGE = timedelta(days=28)
 GRAVEYARD_OVERLAP = timedelta(days=3)
 BATCH_SIZE = 25
+SONG_ATTEMPTS = 3
 CHECK_MAPS = 20 * METADATA_BATCH_SIZE
 CHECK_INTERVAL = timedelta(days=30)
 MAP_CHECK = "check"
+# The check above updates the songs of the maps that are not ranked, before this.
+SONG_MAX_AGE = timedelta(days=45)
 
 
 class StarCalculator:
@@ -142,6 +145,7 @@ async def catch_up(registry: RuntimeRegistry, osu: OsuClient) -> None:
     failed: set[int] = set()
     steps = [
         lambda: sync_maps(registry, osu),
+        lambda: update_songs(registry, osu),
         lambda: backfill_maps(registry, osu, failed),
         lambda: check_maps(registry, osu),
         lambda: backfill_stars(registry, osu, failed),
@@ -243,6 +247,31 @@ def is_permanent(error: Exception) -> bool:
     return isinstance(error, ValueError) and not isinstance(
         error, UnexpectedResponseError
     )
+
+
+async def update_songs(registry: RuntimeRegistry, osu: OsuClient) -> None:
+    """Ask osu! about the songs not known yet, or only by old data."""
+    try:
+        await osu.update_disallowed_artists()
+    except (httpx.HTTPError, ValueError) as exc:
+        log.warning("list of disallowed artists not updated: %r", exc)
+    known = osu.songs_known_since(time.time() - SONG_MAX_AGE.total_seconds())
+    for mode, runtime in registry.runtimes.items():
+        maps = await run_in_threadpool(runtime.indexed_maps)
+        sets: dict[int, list[int]] = {}
+        for beatmap_id, set_id, _ in maps.iter_rows():
+            if set_id not in known:
+                sets.setdefault(set_id, []).append(beatmap_id)
+        log.info("songs of %s: %d mapsets to ask about", mode, len(sets))
+        # One map of each set, and another one if it was deleted.
+        for attempt in range(SONG_ATTEMPTS):
+            asked = [ids[attempt] for ids in sets.values() if len(ids) > attempt]
+            for position, ids in enumerate(batched(asked, METADATA_BATCH_SIZE)):
+                for metadata in await osu.patiently(osu.metadata_batch, ids):
+                    sets.pop(metadata["beatmapset_id"], None)
+                if (position + 1) % 400 == 0:
+                    log.info("songs of %s: %d mapsets left", mode, len(sets))
+    log.info("songs done")
 
 
 async def find_in_osu(

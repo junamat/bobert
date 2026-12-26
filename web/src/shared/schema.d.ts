@@ -468,6 +468,32 @@ export interface components {
              * @default true
              */
             exclude_same_set: boolean;
+            /**
+             * Featured Artist
+             * @default false
+             */
+            featured_artist: boolean;
+            /**
+             * Hide Explicit
+             * @default false
+             */
+            hide_explicit: boolean;
+            /**
+             * Hide Unavailable
+             * @default false
+             */
+            hide_unavailable: boolean;
+            /**
+             * Hide Disallowed
+             * @default false
+             */
+            hide_disallowed: boolean;
+            /** Genres */
+            genres?: number[];
+            /** Languages */
+            languages?: number[];
+            /** Tags */
+            tags?: string | null;
             /** Mods */
             mods?: string | null;
             /**
