@@ -444,9 +444,15 @@ class OsuClient:
 
     async def metadata_batch(self, beatmap_ids: Sequence[int]) -> list[dict[str, Any]]:
         """Metadata of up to `METADATA_BATCH_SIZE` maps, without the removed ones."""
+        await self._let_visitors_pass()
         data = await self._get("beatmaps", [("ids[]", i) for i in beatmap_ids])
         found = [parse_beatmap_metadata(beatmap) for beatmap in data["beatmaps"]]
         return [metadata for metadata in found if not metadata.get("deleted_at")]
+
+    async def _let_visitors_pass(self) -> None:
+        """Leave the whole request rate to the star ratings someone is waiting for."""
+        while self._waiting_stars:
+            await asyncio.sleep(0.2)
 
     async def background_download(self, beatmap_id: int) -> bytes:
         """Download at a slow pace, waiting for osu! to be available if needed."""
@@ -455,6 +461,7 @@ class OsuClient:
             pace = SLOW_DOWNLOAD_SECONDS if limited else DOWNLOAD_SECONDS
             due = self._background_download_at + pace
             await asyncio.sleep(due - time.monotonic())
+            await self._let_visitors_pass()
             self._background_download_at = time.monotonic()
             try:
                 return await self.download(beatmap_id)
