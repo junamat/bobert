@@ -905,6 +905,66 @@ class Runtime:
             summary["stars"] = stars
         return summary
 
+    def _eligible(
+        self, filters: Any, source_ids: list[int], source_set_ids: list[int]
+    ) -> list[tuple[Candidates, np.ndarray]]:
+        """The indexed and the added maps, each with which of them pass the filters."""
+        dynamic = self.dynamic
+        groups = [self.static, *([] if dynamic is None else [dynamic])]
+        songs = self.songs.match(filters, [group.set_ids for group in groups])
+        return [
+            (
+                candidates,
+                candidates.eligible(
+                    filters, source_ids, source_set_ids, stats, allowed
+                ),
+            )
+            for candidates, stats, allowed in zip(
+                groups, self._filter_stats(filters, dynamic), songs
+            )
+        ]
+
+    def random_popular(
+        self, top_k: int, filters: Any, seed: int | None = None
+    ) -> list[dict[str, Any]]:
+        """A random mix of the maps that pass the filters, without comparing them to
+        any other. A set is as likely as it has favourites, and is shown by its hardest
+        difficulty that passes."""
+        groups = self._eligible(filters, [], [])
+        passing = []
+        for position, (candidates, eligible) in enumerate(groups):
+            rows = np.flatnonzero(eligible)
+            passing.append(
+                pl.DataFrame(
+                    {
+                        "group": np.full(len(rows), position),
+                        "row": rows,
+                        "set_id": candidates.set_ids[rows],
+                        "stars": candidates.filter_values["difficulty_rating"][rows],
+                        "favourites": candidates.metadata["favourite_count"]
+                        .cast(pl.Float64)
+                        .fill_null(0)
+                        .to_numpy()[rows],
+                    }
+                )
+            )
+        sets = (
+            pl.concat(passing)
+            .with_columns(pl.col("stars").fill_nan(None))
+            .sort("stars", "group", "row", descending=True, nulls_last=True)
+            .unique("set_id", keep="first", maintain_order=True)
+        )
+        # The smallest of these draws are a sample weighted by favourites.
+        draws = np.random.default_rng(seed).exponential(size=len(sets))
+        picked = np.argsort(draws / (sets["favourites"].to_numpy() + 1))[:top_k]
+        return [
+            self.public_summary(
+                int(groups[group][0].ids[row]),
+                groups[group][0].metadata.row(row, named=True),
+            )
+            for group, row in sets[picked].select("group", "row").iter_rows()
+        ]
+
     def search(
         self,
         source_ids: list[int],
@@ -925,15 +985,7 @@ class Runtime:
         ]
         count = wanted + COPY_CANDIDATES if distinct else wanted
         best_by_set: dict[int, tuple[float, Candidates, int]] = {}
-        dynamic = self.dynamic
-        groups = [self.static, *([] if dynamic is None else [dynamic])]
-        songs = self.songs.match(filters, [group.set_ids for group in groups])
-        for candidates, stats, allowed in zip(
-            groups, self._filter_stats(filters, dynamic), songs
-        ):
-            eligible = candidates.eligible(
-                filters, source_ids, source_set_ids, stats, allowed
-            )
+        for candidates, eligible in self._eligible(filters, source_ids, source_set_ids):
             rows, scores = candidates.best_per_set(query_embedding, eligible, count)
             for row, score in zip(rows.tolist(), scores.tolist()):
                 set_id = int(candidates.set_ids[row])

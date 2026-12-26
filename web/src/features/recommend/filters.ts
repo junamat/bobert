@@ -51,6 +51,13 @@ export function clearFilters(search: RecommendSearch): RecommendSearch {
   return { beatmap: search.beatmap, mode: search.mode, group: search.group }
 }
 
+const notFilters = ['beatmap', 'mode', 'group', 'mods']
+
+/** Whether anything narrows the maps down. Mods alone do not. */
+export function hasFilters(search: RecommendSearch): boolean {
+  return Object.entries(search).some(([name, value]) => value !== undefined && !notFilters.includes(name))
+}
+
 /** Mods matter to the search only if there is a stat to filter by. */
 export function searchedMods(search: RecommendSearch): string | undefined {
   return rangeFilters.some(({ params }) => params.some((param) => search[param] !== undefined)) ? search.mods : undefined

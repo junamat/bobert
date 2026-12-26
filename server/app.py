@@ -182,6 +182,13 @@ class RecommendResponse(BaseModel):
     results: list[ScoredBeatmapSummary]
 
 
+class RandomRecommendRequest(BaseModel):
+    mode: ModeName = "std"
+    top_k: int = Field(default=20, ge=1, le=MAX_RECOMMEND_TOP_K)
+    filters: RecommendFilters = Field(default_factory=RecommendFilters)
+    seed: int | None = Field(default=None, ge=0)
+
+
 class FileRecommendRequest(BaseModel):
     content: str
     top_k: int = Field(default=20, ge=1, le=MAX_RECOMMEND_TOP_K)
@@ -613,6 +620,18 @@ async def recommend(request: Request, payload: RecommendRequest) -> dict[str, An
         "count": len(results),
         "results": results,
     }
+
+
+@app.post("/api/recommend/random", response_model=DefaultRecommendResponse)
+def random_recommend(
+    response: Response, payload: RandomRecommendRequest
+) -> dict[str, Any]:
+    """Random popular maps that pass the filters, with no map to compare them to."""
+    response.headers["Cache-Control"] = "no-store"
+    results = get_runtime(payload.mode).random_popular(
+        payload.top_k, payload.filters, payload.seed
+    )
+    return {"count": len(results), "results": results}
 
 
 @app.post("/api/recommend/file", response_model=FileRecommendResponse)

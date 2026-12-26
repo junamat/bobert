@@ -1,5 +1,5 @@
 const internal = /^\/api\/(players|users|beatmaps)\//
-const limited = new Set(["/api/recommend", "/api/me/groups"])
+const limited = new Set(["/api/recommend", "/api/recommend/random", "/api/me/groups"])
 
 function rateLimited(retryAfter) {
   return Response.json(

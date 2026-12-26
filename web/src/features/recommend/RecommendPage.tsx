@@ -5,14 +5,14 @@ import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { AudioPreviewBar } from '../audio/AudioPreviewBar'
 import { useAudioPreview } from '../audio/useAudioPreview'
-import { fetchDefaultRecommendations, fetchMyGroups, fetchSession, logout, recommendBeatmaps, recommendFile, UnavailableBeatmapError } from '../../shared/api'
+import { fetchDefaultRecommendations, fetchMyGroups, fetchRandomRecommendations, fetchSession, logout, recommendBeatmaps, recommendFile, UnavailableBeatmapError } from '../../shared/api'
 import { parseBeatmapIds } from '../../shared/beatmapIds'
 import { copyText } from '../../shared/copy'
 import { parseMods } from '../../shared/mods'
 import type { BeatmapMetadata } from '../../shared/types'
 import { avatarUrl, userUrl } from '../../shared/urls'
 import { modeLabels, offeredModes } from '../../shared/types'
-import { buildFilters, buildRecommendRequest, clearFilters, defaultSearch, searchedMods, topK } from './filters'
+import { buildFilters, buildRecommendRequest, clearFilters, defaultSearch, hasFilters, searchedMods, topK } from './filters'
 import type { RecommendSearch } from './filters'
 import { FileDrop } from './FileDrop'
 import { openMapFile } from './mapFile'
@@ -91,11 +91,21 @@ function Recommendations() {
     staleTime,
     retry: false,
   })
+  const nothingToCompare = beatmapIds === null && file === null && !awaitingGroups && group === undefined
+  const filtered = hasFilters(search)
   const defaults = useQuery({
     queryKey: ['recommendations', 'default', search.mode],
     queryFn: ({ signal }) => fetchDefaultRecommendations(search.mode, signal),
-    enabled: beatmapIds === null && file === null && !awaitingGroups && group === undefined,
+    enabled: nothingToCompare && !filtered,
     staleTime,
+  })
+  // Every answer is a different mix, so it is only asked for again by searching again.
+  const random = useQuery({
+    queryKey: ['recommendations', 'random', searchKey(search)] as const,
+    queryFn: ({ signal }) => fetchRandomRecommendations(search.mode, topK, buildFilters(search), signal),
+    enabled: nothingToCompare && filtered,
+    staleTime: Infinity,
+    retry: false,
   })
   const fromFile = useQuery({
     queryKey: ['recommendations', 'file', searchKey(search), file?.key] as const,
@@ -105,10 +115,10 @@ function Recommendations() {
     retry: false,
     placeholderData: (previous, query) => query?.queryKey[3] === file?.key ? previous : undefined,
   })
-  const browse = file ? fromFile : group ? personal : defaults
+  const browse = file ? fromFile : group ? personal : filtered ? random : defaults
   const browseResults = file ? fromFile.data?.results : group
     ? personal.data?.results.filter((beatmap) => !playedSets.has(beatmap.beatmapset_id))
-    : defaults.data?.results
+    : filtered ? random.data?.results : defaults.data?.results
   const response = beatmapIds === null ? null : recommend.data ?? null
   const sourcesMatch = beatmapIds !== null
     && response !== null
@@ -254,7 +264,12 @@ function Recommendations() {
           void updateBeatmaps(values)
         }}
         onSubmit={(values) => {
-          void runRecommend(values)
+          if (parseBeatmapIds(values.beatmap)) {
+            void runRecommend(values)
+          } else {
+            exitResults()
+            void browse.refetch()
+          }
         }}
         onReset={(values) => {
           void resetRecommendations(values)

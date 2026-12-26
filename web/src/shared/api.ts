@@ -55,6 +55,14 @@ export async function fetchDefaultRecommendations(mode: Mode, signal?: AbortSign
   return data
 }
 
+/** A random mix of popular maps that pass the filters, for when there is no map to search from. */
+export async function fetchRandomRecommendations(mode: Mode, topK: number, filters: RecommendFilters, signal?: AbortSignal): Promise<Schemas['DefaultRecommendResponse']> {
+  const { data, response } = await client.POST('/api/recommend/random', { signal, body: { mode, top_k: topK, filters } })
+  if (data) return data
+  if (response.status === 429) throw new Error('Too many searches in a row. Wait a moment and try again.')
+  throw new Error(`Request failed with ${response.status}`)
+}
+
 /** The server is catching up with osu!, so the same request can work shortly. */
 export class StarsBusyError extends Error {}
 

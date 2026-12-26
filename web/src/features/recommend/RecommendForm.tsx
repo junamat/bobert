@@ -6,7 +6,7 @@ import { modeFromUrl, parseBeatmapIds } from '../../shared/beatmapIds'
 import type { BeatmapMetadata, Mode } from '../../shared/types'
 import { BeatmapSearch } from '../search/BeatmapSearch'
 import { lookupBeatmapTitle } from '../search/searchClient'
-import { clearFilters, maxBeatmaps } from './filters'
+import { clearFilters, hasFilters, maxBeatmaps } from './filters'
 import type { RecommendSearch } from './filters'
 import { DateRangeFilter } from './DateRangeFilter'
 import { ExtraControls } from './ExtraControls'
@@ -77,7 +77,7 @@ export function RecommendForm({ search, fileName, onFile, sources, unavailableBe
 
   function submit() {
     if (!beatmapDraft.trim()) {
-      if (beatmapIds.length) {
+      if (beatmapIds.length || (fileName === null && hasFilters(search))) {
         onSubmit(search)
       } else if (fileName === null) {
         onReset(search)

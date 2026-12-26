@@ -38,6 +38,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/recommend/random": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Random Recommend
+         * @description Random popular maps that pass the filters, with no map to compare them to.
+         */
+        post: operations["random_recommend_api_recommend_random_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/recommend/file": {
         parameters: {
             query?: never;
@@ -427,6 +447,23 @@ export interface components {
             /** Plays */
             plays: components["schemas"]["Play"][];
         };
+        /** RandomRecommendRequest */
+        RandomRecommendRequest: {
+            /**
+             * Mode
+             * @default std
+             * @enum {string}
+             */
+            mode: "std" | "taiko" | "catch" | "mania";
+            /**
+             * Top K
+             * @default 20
+             */
+            top_k: number;
+            filters?: components["schemas"]["RecommendFilters"];
+            /** Seed */
+            seed?: number | null;
+        };
         /** RecommendFilters */
         RecommendFilters: {
             /** Min Sr */
@@ -633,6 +670,39 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    random_recommend_api_recommend_random_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RandomRecommendRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultRecommendResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     recommend_file_api_recommend_file_post: {
         parameters: {
             query?: never;

@@ -48,6 +48,7 @@ Full OpenAPI schema at `/api/docs`.
 | `GET` | `/api/search/{mode}` | Search catalog |
 | `GET` | `/api/recommend` | Default recommendations |
 | `POST` | `/api/recommend` | Recommendations from source IDs (max 5 unindexed) |
+| `POST` | `/api/recommend/random` | Random popular maps that pass the filters, without the model |
 | `GET` | `/api/players/{username}`, `/api/users/{id}/top` | Internal (bot only) |
 | `POST` | `/api/beatmaps/groups` | Internal (bot only) |
 
