@@ -17,6 +17,10 @@ services:
       OSU_CLIENT_SECRET: ${OSU_CLIENT_SECRET}
       OSU_REDIRECT_URI: ${OSU_REDIRECT_URI}
       SESSION_SECRET: ${SESSION_SECRET}
+      BOBERT_MODES: ${BOBERT_MODES:-}
+      BOBERT_SYNC_HOURS: ${BOBERT_SYNC_HOURS:-0}
+      BOBERT_BACKFILL: ${BOBERT_BACKFILL:-0}
+      BOBERT_STARS_URL: http://stars:8080
       OMP_NUM_THREADS: "2"
       OPENBLAS_NUM_THREADS: "2"
       MKL_NUM_THREADS: "2"
@@ -28,6 +32,20 @@ services:
       timeout: 5s
       retries: 6
       start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  stars:
+    image: bobert-stars
+    build:
+      context: stars
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      DOTNET_gcServer: "0"
     security_opt:
       - no-new-privileges:true
     cap_drop:

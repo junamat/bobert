@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { modes } from '../../shared/types'
+import { modes, offeredModes } from '../../shared/types'
 import type { RecommendFilters, RecommendRequest } from '../../shared/types'
 import { rangeFilters } from './rangeFilters'
 import type { RangeParam } from './rangeFilters'
@@ -13,7 +13,7 @@ const flagSchema = z.literal(true).optional().catch(undefined)
 const numberSchema = z.number().finite().nonnegative().optional().catch(undefined)
 
 export const recommendSearchSchema = z.object({
-  mode: z.enum(modes).catch('std'),
+  mode: z.enum(modes).refine((mode) => offeredModes.includes(mode)).catch('std'),
   beatmap: z.preprocess((value) => value === undefined || value === null ? '' : String(value), z.string()).catch(''),
   ...Object.fromEntries(rangeFilters.flatMap((filter) => filter.params.map((param) => [param, numberSchema]))) as Record<RangeParam, typeof numberSchema>,
   status: z.enum(statuses).optional().catch(undefined),
@@ -33,7 +33,12 @@ export function clearFilters(search: RecommendSearch): RecommendSearch {
   return { beatmap: search.beatmap, mode: search.mode, group: search.group }
 }
 
-export function buildRecommendRequest(search: RecommendSearch, beatmapIds: number[]): RecommendRequest {
+/** Mods matter to the search only if there is a stat to filter by. */
+export function searchedMods(search: RecommendSearch): string | undefined {
+  return rangeFilters.some(({ params }) => params.some((param) => search[param] !== undefined)) ? search.mods : undefined
+}
+
+export function buildFilters(search: RecommendSearch): RecommendFilters {
   const filters: RecommendFilters = {
     status: search.status ?? null,
     min_date: search.minDate ?? null,
@@ -41,16 +46,21 @@ export function buildRecommendRequest(search: RecommendSearch, beatmapIds: numbe
     exclude_same_set: true,
     ranked_mapper: search.rankedMapper ?? false,
     loved_mapper: search.lovedMapper ?? false,
+    mods: searchedMods(search) ?? null,
   }
   for (const { params, api } of rangeFilters) {
     filters[api[0]] = search[params[0]] ?? null
     filters[api[1]] = search[params[1]] ?? null
   }
+  return filters
+}
+
+export function buildRecommendRequest(search: RecommendSearch, beatmapIds: number[]): RecommendRequest {
   return {
     mode: search.mode,
     beatmap_ids: beatmapIds,
     top_k: topK,
-    filters,
+    filters: buildFilters(search),
     distinct: false,
   }
 }

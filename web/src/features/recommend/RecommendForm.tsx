@@ -25,9 +25,11 @@ type RecommendFormProps = {
   onBeatmapsChange: (search: RecommendSearch) => void
   onSubmit: (search: RecommendSearch) => void
   onReset: (search: RecommendSearch) => void
+  fileName: string | null
+  onFile: (file: File) => void
 }
 
-export function RecommendForm({ search, sources, unavailableBeatmapId, isLoading, onFiltersChange, onModsChange, onBeatmapsChange, onSubmit, onReset }: RecommendFormProps) {
+export function RecommendForm({ search, fileName, onFile, sources, unavailableBeatmapId, isLoading, onFiltersChange, onModsChange, onBeatmapsChange, onSubmit, onReset }: RecommendFormProps) {
   const [beatmapDraft, setBeatmapDraft] = useState('')
   const [beatmapInputError, setBeatmapInputError] = useState<string | null>(null)
   const beatmapTokensRef = useRef<HTMLSpanElement>(null)
@@ -76,7 +78,7 @@ export function RecommendForm({ search, sources, unavailableBeatmapId, isLoading
     if (!beatmapDraft.trim()) {
       if (beatmapIds.length) {
         onSubmit(search)
-      } else {
+      } else if (fileName === null) {
         onReset(search)
       }
       return
@@ -146,12 +148,21 @@ export function RecommendForm({ search, sources, unavailableBeatmapId, isLoading
                     />
                   ))}
                 </span>
+              ) : fileName !== null ? (
+                <span className={styles['beatmap-tokens']}>
+                  <span className={styles['beatmap-token']} title={fileName}>
+                    <span className={styles['beatmap-token-label']}>{fileName}</span>
+                    <button type="button" onClick={() => removeBeatmaps([])} aria-label={`Remove ${fileName}`}>
+                      <X />
+                    </button>
+                  </span>
+                </span>
               ) : null}
               <span className={styles['search-entry']}>
                 <BeatmapSearch
                   mode={search.mode}
                   query={beatmapDraft}
-                  hasSelection={beatmapIds.length > 0}
+                  hasSelection={beatmapIds.length > 0 || fileName !== null}
                   isLoading={isLoading}
                   buttonClassName={`${styles['primary-button']} ${styles['search-button']}`}
                   spinnerClassName={styles['spinner-icon']}
@@ -161,7 +172,7 @@ export function RecommendForm({ search, sources, unavailableBeatmapId, isLoading
                   }}
                   onSelect={(value) => { searchPastedBeatmaps(value, true) }}
                   onRemoveLast={() => {
-                    if (beatmapIds.length) {
+                    if (beatmapIds.length || fileName !== null) {
                       removeBeatmaps(beatmapIds.slice(0, -1))
                     }
                   }}
@@ -181,7 +192,7 @@ export function RecommendForm({ search, sources, unavailableBeatmapId, isLoading
 
         <FilterControls search={search} onFiltersChange={onFiltersChange} onReset={resetForm} />
       </div>
-      <ExtraControls search={search} onFiltersChange={onFiltersChange} onModsChange={onModsChange} onReset={resetForm} />
+      <ExtraControls search={search} onFiltersChange={onFiltersChange} onModsChange={onModsChange} onReset={resetForm} onFile={onFile} />
     </form>
   )
 }

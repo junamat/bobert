@@ -96,7 +96,7 @@ export const rangeFilters: readonly RangeFilterConfig[] = [
     triggerLabel: 'AR',
     defaultLabel: '—',
     min: 0,
-    max: 10,
+    max: 11, // reached with Double Time
     step: 0.1,
     largeStep: 0.5,
     precision: 0.1,

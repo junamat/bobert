@@ -33,16 +33,20 @@ from core.index import (
     unpack_embeddings,
 )
 from core.model import BobertEncoder
-from core.modes import MODES
+from core.modes import MIN_OBJECTS, MODES
+from server.modstats import ModStars, parse_mods, scale_stats
 
 RUN_DIR = Path(os.getenv("BOBERT_RUN_DIR", "/app/runs/current"))
 DATA_DIR = Path(os.getenv("BOBERT_DATA_DIR", "/app/data"))
+ENABLED_MODES = os.getenv("BOBERT_MODES", "").split() or list(MODES)
 CACHE_DB = Path(os.getenv("BOBERT_CACHE_DB", "/app/cache/runtime.sqlite"))
 BEATMAPS_PATH = DATA_DIR / "beatmaps.parquet"
 STRAINS_PATH = DATA_DIR / "strains.parquet"
 FILTERED_SCORE_THRESHOLD = 0.1
 COPY_SIMILARITY = 0.95
 COPY_CANDIDATES = 50
+# A few unranked maps are newer than the date up to which the index has them.
+NEWEST_UNRANKED_SKIPPED = 100
 DEFAULT_COUNTS = (15, 40, 30, 15)
 DEFAULT_ERA_STARTS = (2018, 2021, 2023)
 DEFAULT_FAVOURITE_PERCENTILE = 0.75
@@ -57,6 +61,8 @@ MAPPER_STATUS_GROUPS = {
     "ranked": {"1", "2", "ranked", "approved"},
     "loved": {"4", "loved"},
 }
+# Statuses that are final, so a map that reaches one replaces its older version.
+SETTLED_STATUSES = {"1", "2", "4", "ranked", "approved", "loved"}
 SEARCH_COLUMNS = [
     "id",
     "beatmapset_id",
@@ -239,8 +245,19 @@ class Candidates:
             return self.status_groups[status]
         return self.metadata.select(_status_match_expr({status}))[:, 0].to_numpy()
 
+    def add_mappers(self, group: str, creators: Collection[str]) -> None:
+        hosted = self.metadata["creator"].is_in(list(creators)).fill_null(False)
+        self.mapper_groups[group] = self.mapper_groups[group] | hosted.to_numpy()
+
+    def hide(self, rows: np.ndarray) -> None:
+        self.set_ids[rows] = -1
+
     def eligible(
-        self, filters: Any, source_ids: list[int], source_set_ids: list[int]
+        self,
+        filters: Any,
+        source_ids: list[int],
+        source_set_ids: list[int],
+        stats: dict[str, np.ndarray],
     ) -> np.ndarray:
         eligible = (self.set_ids != -1) & ~np.isin(self.ids, source_ids)
         if filters.exclude_same_set:
@@ -249,9 +266,9 @@ class Candidates:
             minimum = getattr(filters, minimum_field)
             maximum = getattr(filters, maximum_field)
             if minimum is not None:
-                eligible &= self.filter_values[column] >= minimum
+                eligible &= stats[column] >= minimum
             if maximum is not None:
-                eligible &= self.filter_values[column] <= maximum
+                eligible &= stats[column] <= maximum
         if filters.status:
             eligible &= self.status_mask(filters.status.lower())
         if filters.ranked_mapper:
@@ -308,6 +325,9 @@ def _cached_embedding(
     )
 
 
+REMOVED = "removed from osu!"
+
+
 class SQLiteCache:
     def __init__(self, path: Path, run_id: str):
         self.path = path
@@ -322,11 +342,18 @@ class SQLiteCache:
             if row is not None and row[0] != run_id:
                 conn.execute("DROP TABLE IF EXISTS embeddings")
                 conn.execute("DROP TABLE IF EXISTS unavailable_beatmaps")
+                conn.execute("DROP TABLE IF EXISTS syncs")
+                conn.execute(
+                    "DELETE FROM cache_metadata WHERE key = 'removals_checked_through'"
+                )
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS embeddings (beatmap_id INTEGER PRIMARY KEY, embedding BLOB NOT NULL, density REAL NOT NULL, metadata_json TEXT NOT NULL, created_at INTEGER NOT NULL)"
             )
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS unavailable_beatmaps (beatmap_id INTEGER PRIMARY KEY, reason TEXT NOT NULL, created_at INTEGER NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS syncs (listing TEXT PRIMARY KEY, started_at TEXT NOT NULL)"
             )
             conn.execute(
                 "INSERT OR REPLACE INTO cache_metadata (key, value) VALUES ('run_id', ?)",
@@ -383,11 +410,56 @@ class SQLiteCache:
                 is not None
             )
 
+    def unavailable_ids(self) -> set[int]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT beatmap_id FROM unavailable_beatmaps")
+            return {beatmap_id for (beatmap_id,) in rows}
+
+    def removed_ids(self) -> set[int]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT beatmap_id FROM unavailable_beatmaps WHERE reason = ?",
+                (REMOVED,),
+            )
+            return {beatmap_id for (beatmap_id,) in rows}
+
+    @property
+    def removals_checked_through(self) -> int:
+        """Newest map of those already checked, by their ids, to still be in osu!."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM cache_metadata WHERE key = 'removals_checked_through'"
+            ).fetchone()
+        return 0 if row is None else int(row[0])
+
+    @removals_checked_through.setter
+    def removals_checked_through(self, beatmap_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO cache_metadata (key, value) VALUES ('removals_checked_through', ?)",
+                (str(beatmap_id),),
+            )
+
     def mark_unavailable(self, beatmap_id: int, reason: str) -> None:
         with self._connect() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO unavailable_beatmaps (beatmap_id, reason, created_at) VALUES (?, ?, ?)",
                 (beatmap_id, reason, int(time.time())),
+            )
+
+    def last_sync(self, listing: str) -> datetime | None:
+        """When the last complete sync of a listing started."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT started_at FROM syncs WHERE listing = ?", (listing,)
+            ).fetchone()
+        return None if row is None else timestamp(row[0])
+
+    def mark_synced(self, listing: str, started_at: datetime) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO syncs (listing, started_at) VALUES (?, ?)",
+                (listing, started_at.isoformat()),
             )
 
 
@@ -440,6 +512,7 @@ class Runtime:
             beatmap_id: row for row, beatmap_id in enumerate(self.static_ids)
         }
 
+        self._dynamic_entries: dict[int, CachedEmbedding] = {}
         self.strain_ids = catalog.strain_ids
         self.strain_stars = catalog.strain_stars
         self.mappers = catalog.mappers
@@ -491,6 +564,9 @@ class Runtime:
             self.index.scorer,
             self.mappers,
         )
+        self.settled = self.static_metadata.select(
+            _status_match_expr(SETTLED_STATUSES)
+        )[:, 0].to_numpy()
         self.fallback_defaults = [
             self.public_summary(int(row["id"]), row)
             for row in beatmaps.join(
@@ -520,27 +596,64 @@ class Runtime:
         cache_path = CACHE_DB.with_name(f"{CACHE_DB.stem}-{self.mode}{CACHE_DB.suffix}")
         self.cache = SQLiteCache(cache_path, checksum(artifacts.model))
         self._dynamic_lock = threading.Lock()
-        self._dynamic_entries: dict[int, CachedEmbedding] = {}
         self.dynamic: Candidates | None = None
         self._hydrate_dynamic()
 
+        self.mod_stars = ModStars(
+            CACHE_DB.with_name("plays.sqlite"), MODES[self.mode].label
+        )
         self.artifacts = artifacts
         self._model = None
 
     def _hydrate_dynamic(self) -> None:
         entries = []
+        removed = self.cache.removed_ids()
+        self._hide_removed(removed)
         for entry in self.cache.list_all():
+            if entry.beatmap_id in removed:
+                continue
             if metadata_complete(entry.metadata):
                 entries.append(entry)
             else:
                 self.cache.delete(entry.beatmap_id)
         self._add_dynamic(entries)
 
+    def _hide_removed(self, beatmap_ids: Collection[int]) -> None:
+        ids = list(beatmap_ids)
+        self.static.hide(np.flatnonzero(np.isin(self.static.ids, ids)))
+        if self.dynamic is not None:
+            self.dynamic.hide(np.flatnonzero(np.isin(self.dynamic.ids, ids)))
+        for beatmap_id in ids:
+            self._dynamic_entries.pop(beatmap_id, None)
+
+    def remove(self, beatmap_ids: Collection[int]) -> None:
+        """Leave maps that are not in osu! anymore out of every search. Their data is
+        kept, so they can still be searched from."""
+        for beatmap_id in beatmap_ids:
+            self.cache.mark_unavailable(beatmap_id, REMOVED)
+        with self._dynamic_lock:
+            self._hide_removed(beatmap_ids)
+
+    def removable_maps(self) -> list[int]:
+        """Indexed maps to check for removal. Ranked and loved ones cannot be deleted
+        by their mappers."""
+        rows = (self.static.set_ids != -1) & ~self.settled
+        ids = np.sort(self.static.ids[rows])
+        return ids[ids > self.cache.removals_checked_through].tolist()
+
+    def _replaces_static(self, entry: CachedEmbedding) -> bool:
+        row = self.static_index[entry.beatmap_id]
+        return not is_current(self.static_metadata.row(row, named=True), entry.metadata)
+
     def _add_dynamic(self, entries: list[CachedEmbedding]) -> None:
         with self._dynamic_lock:
+            replaced = []
             for entry in entries:
-                if entry.beatmap_id not in self.static_index:
-                    self._dynamic_entries[entry.beatmap_id] = entry
+                if entry.beatmap_id in self.static_index:
+                    if not self._replaces_static(entry):
+                        continue
+                    replaced.append(entry.beatmap_id)
+                self._dynamic_entries[entry.beatmap_id] = entry
             if not self._dynamic_entries:
                 return
             cached = list(self._dynamic_entries.values())
@@ -559,6 +672,33 @@ class Runtime:
                 self.index.scorer,
                 self.mappers,
             )
+            self._hide_static(entries, replaced)
+
+    def _hide_static(self, entries: list[CachedEmbedding], replaced: list[int]) -> None:
+        """Drop the indexed maps that were replaced, and the unsettled leftovers of
+        sets that are settled now, such as difficulties deleted before ranking."""
+        settled_sets = [
+            set_id
+            for entry in entries
+            if _settled(entry.metadata)
+            and (set_id := metadata_set_id(entry.metadata)) is not None
+        ]
+        self.static.hide(
+            np.flatnonzero(np.isin(self.static.set_ids, settled_sets) & ~self.settled)
+        )
+        for beatmap_id in replaced:
+            self.static.hide(np.array([self.static_index.pop(beatmap_id)]))
+
+    def settled_creators(self, group: str) -> set[str]:
+        return {
+            entry.metadata["creator"]
+            for entry in list(self._dynamic_entries.values())
+            if str(entry.metadata.get("status")).lower() in MAPPER_STATUS_GROUPS[group]
+        }
+
+    @property
+    def dynamic_count(self) -> int:
+        return len(self._dynamic_entries)
 
     @property
     def model(self) -> BobertEncoder:
@@ -631,15 +771,85 @@ class Runtime:
             return None
         return cached.embedding, cached.metadata
 
+    def indexed_maps(self) -> pl.DataFrame:
+        """Maps to search in: those added to the index, then its ranked and loved ones,
+        then the rest, each by their favourites."""
+        columns = {"id": pl.Int64, "difficulty_rating": pl.Float64}
+        added = pl.DataFrame(
+            [
+                (entry.metadata["id"], entry.metadata["difficulty_rating"])
+                for entry in list(self._dynamic_entries.values())
+            ],
+            schema=columns,
+            orient="row",
+        )
+        indexed = (
+            self.static_metadata.with_columns(pl.Series("settled", self.settled))
+            .filter(pl.col("beatmapset_id").is_not_null())
+            .sort("settled", "favourite_count", descending=True, nulls_last=True)
+            .select(pl.col(name).cast(dtype) for name, dtype in columns.items())
+        )
+        unavailable = list(self.cache.unavailable_ids())
+        return (
+            pl.concat([added, indexed])
+            .unique("id", keep="first", maintain_order=True)
+            .filter(~pl.col("id").is_in(unavailable))
+        )
+
+    def missing_maps(self) -> list[int]:
+        """Maps of the catalog that are not indexed, those with most favourites first."""
+        skipped = {*self.static_index, *self._dynamic_entries}
+        skipped |= self.cache.unavailable_ids()
+        objects = pl.sum_horizontal("count_circles", "count_sliders", "count_spinners")
+        ids = (
+            pl.scan_parquet(BEATMAPS_PATH)
+            .filter(
+                pl.col("mode") == MODES[self.mode].label,
+                pl.col("deleted_at").is_null(),
+                objects >= MIN_OBJECTS,
+            )
+            .select("id", "favourite_count")
+            .unique("id")
+            .sort("favourite_count", "id", descending=True, nulls_last=True)
+            .collect()["id"]
+        )
+        return [beatmap_id for beatmap_id in ids if beatmap_id not in skipped]
+
+    def known_metadata(self, beatmap_id: int) -> dict[str, Any] | None:
+        known = self.memory_embedding(beatmap_id) or self.cached_embedding(beatmap_id)
+        return None if known is None else known[1]
+
+    def restamp(self, beatmap_id: int, metadata: dict[str, Any]) -> CachedEmbedding:
+        """Store new metadata for a known map whose file has not changed."""
+        known = self.memory_embedding(beatmap_id) or self.cached_embedding(beatmap_id)
+        if known is None:
+            raise ValueError(f"beatmap {beatmap_id} is not indexed")
+        return self._store(beatmap_id, known[0], metadata)
+
     def infer_and_store(
         self, beatmap_id: int, content: bytes, metadata: dict[str, Any]
     ) -> np.ndarray:
+        entry = self.infer(beatmap_id, content, metadata)
+        self._add_dynamic([entry])
+        return entry.embedding
+
+    def infer(
+        self, beatmap_id: int, content: bytes, metadata: dict[str, Any]
+    ) -> CachedEmbedding:
         self.validate_source(beatmap_id, metadata)
+        return self._store(beatmap_id, self.embed(beatmap_id, content), metadata)
+
+    def embed(self, beatmap_id: int, content: bytes) -> np.ndarray:
         with self.inference_semaphore:
             raw = self.model.embed_osu_bytes(content, beatmap_id=beatmap_id)
         if not np.isfinite(raw).all():
             raise ValueError(f"beatmap {beatmap_id} produced an invalid embedding")
-        embedding = from_bfloat16(to_bfloat16(raw))
+        return from_bfloat16(to_bfloat16(raw))
+
+    def _store(
+        self, beatmap_id: int, embedding: np.ndarray, metadata: dict[str, Any]
+    ) -> CachedEmbedding:
+        metadata = {key: metadata.get(key) for key in SEARCH_COLUMNS}
         entry = CachedEmbedding(
             beatmap_id,
             embedding,
@@ -647,10 +857,31 @@ class Runtime:
             metadata,
         )
         self.cache.upsert(entry)
-        self._add_dynamic([entry])
-        return embedding
+        return entry
+
+    def _filter_stats(
+        self, filters: Any, dynamic: Candidates | None
+    ) -> list[dict[str, np.ndarray]]:
+        """What to filter the indexed and the added maps by: their stats with mods."""
+        groups = [self.static, *([] if dynamic is None else [dynamic])]
+        stats = [group.filter_values for group in groups]
+        mods = parse_mods(filters.mods or "")
+        if mods:
+            ruleset = MODES[self.mode].label
+            scaled = [scale_stats(values, mods, ruleset) for values in stats]
+            if filters.min_sr is not None or filters.max_sr is not None:
+                sources = [(group.ids, group.filter_values) for group in groups]
+                stars = self.mod_stars.get(
+                    mods, sources[0], sources[1] if len(sources) > 1 else None
+                )
+                for values, rating in zip(scaled, stars):
+                    values["difficulty_rating"] = rating
+            stats = scaled
+        return stats if dynamic is not None else [*stats, {}]
 
     def star_rating(self, beatmap_id: int) -> float | None:
+        if beatmap_id in self._dynamic_entries:
+            return None
         index = int(np.searchsorted(self.strain_ids, beatmap_id))
         if index >= len(self.strain_ids) or self.strain_ids[index] != beatmap_id:
             return None
@@ -685,10 +916,13 @@ class Runtime:
         ]
         count = wanted + COPY_CANDIDATES if distinct else wanted
         best_by_set: dict[int, tuple[float, Candidates, int]] = {}
-        for candidates in (self.static, self.dynamic):
+        dynamic = self.dynamic
+        for candidates, stats in zip(
+            (self.static, dynamic), self._filter_stats(filters, dynamic)
+        ):
             if candidates is None:
                 continue
-            eligible = candidates.eligible(filters, source_ids, source_set_ids)
+            eligible = candidates.eligible(filters, source_ids, source_set_ids, stats)
             rows, scores = candidates.best_per_set(query_embedding, eligible, count)
             for row, score in zip(rows.tolist(), scores.tolist()):
                 set_id = int(candidates.set_ids[row])
@@ -735,7 +969,13 @@ def distinct_positions(
 
 class RuntimeRegistry:
     def __init__(self):
-        selected = validate_run(RUN_DIR)
+        selected = {
+            mode: artifacts
+            for mode, artifacts in validate_run(RUN_DIR).items()
+            if mode in ENABLED_MODES
+        }
+        if not selected:
+            raise ValueError(f"no model for the modes {ENABLED_MODES}")
         catalog = Catalog()
         self.source_modes = catalog.source_modes()
         self.runtimes = {}
@@ -745,7 +985,60 @@ class RuntimeRegistry:
             self.runtimes[mode].inference_semaphore = inference_semaphore
             _release_memory()
         del catalog
+        self._share_mappers()
         _release_memory()
+
+    def add_entries(self, mode: str, entries: list[CachedEmbedding]) -> None:
+        self.runtimes[mode]._add_dynamic(entries)
+        self._share_mappers()
+
+    def _share_mappers(self) -> None:
+        """Count the hosts of maps added since the catalog was built as mappers, for
+        all their maps in every mode."""
+        for group in MAPPER_STATUS_GROUPS:
+            for runtime in self.runtimes.values():
+                known = runtime.mappers[group]
+                new = runtime.settled_creators(group).difference(known)
+                if not new:
+                    continue
+                known.extend(sorted(new))
+                for other in self.runtimes.values():
+                    for candidates in (other.static, other.dynamic):
+                        if candidates is not None:
+                            candidates.add_mappers(group, new)
+
+    def unranked_through(self) -> datetime | None:
+        """Date up to which the index has unranked maps, by their last update."""
+        dates = pl.concat(
+            runtime.static_metadata.filter(
+                _status_match_expr(STATUS_GROUPS["unranked"])
+            ).select(pl.col("last_updated").cast(pl.String))
+            for runtime in self.runtimes.values()
+        )["last_updated"].top_k(NEWEST_UNRANKED_SKIPPED)
+        return timestamp(dates.min())
+
+    def last_sync(self, listing: str) -> datetime | None:
+        syncs = [runtime.cache.last_sync(listing) for runtime in self.runtimes.values()]
+        return None if None in syncs else min(syncs)
+
+    def mark_synced(self, listing: str, started_at: datetime) -> None:
+        for runtime in self.runtimes.values():
+            runtime.cache.mark_synced(listing, started_at)
+
+    def settled_through(self, group: str) -> datetime | None:
+        """Date of the newest indexed map with one of the statuses of a group."""
+        dates = [
+            timestamp(value)
+            for runtime in self.runtimes.values()
+            if (
+                value := runtime.static_metadata.filter(
+                    _status_match_expr(MAPPER_STATUS_GROUPS[group])
+                )["ranked_date"]
+                .cast(pl.String)
+                .max()
+            )
+        ]
+        return max(dates, default=None)
 
     def validate_sources(self, mode: str, ids: list[int]) -> None:
         known = self.source_modes.filter(pl.col("id").is_in(ids))
@@ -824,6 +1117,29 @@ def metadata_complete(metadata: dict[str, Any] | None) -> bool:
     return all(json_value(value) is not None for value in required) and (
         json_value(metadata.get("status")) is not None
         or json_value(metadata.get("ranked")) is not None
+    )
+
+
+def timestamp(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    parsed = datetime.fromisoformat(str(value))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _settled(metadata: dict[str, Any]) -> bool:
+    return str(metadata.get("status")).lower() in SETTLED_STATUSES
+
+
+def same_file(known: dict[str, Any], metadata: dict[str, Any]) -> bool:
+    before, after = (timestamp(m.get("last_updated")) for m in (known, metadata))
+    return before is not None and after is not None and before >= after
+
+
+def is_current(known: dict[str, Any], metadata: dict[str, Any]) -> bool:
+    """Whether known metadata has the latest file, and the final status if any."""
+    return same_file(known, metadata) and (
+        not _settled(metadata) or str(known.get("status")) == str(metadata["status"])
     )
 
 

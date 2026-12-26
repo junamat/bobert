@@ -6,7 +6,8 @@ import logging
 import os
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -23,12 +24,29 @@ TOKEN_REFRESH_SKEW_SECONDS = 300
 REQUEST_INTERVAL_SECONDS = 1.0
 MAX_PLAYS = 100
 PLAYS_TTL_SECONDS = 24 * 60 * 60
-STARS_TTL_SECONDS = 30 * 24 * 60 * 60
+STARS_TTL_SECONDS = 180 * 24 * 60 * 60
+STARS_TOLERANCE = 0.01
+# The mods that change the star rating, and how many combinations of them there are.
+STAR_RULESETS = {
+    "osu": ({"EZ", "HR", "HD", "DT", "HT", "FL"}, 36),
+    "taiko": ({"EZ", "HR", "DT", "HT"}, 9),
+    "fruits": ({"EZ", "HR", "DT", "HT"}, 9),
+    "mania": ({"DT", "HT"}, 3),
+}
 MAX_WAITING_STARS = 40
 MAX_BACKOFF_SECONDS = 600.0
+# Pace of the downloads nobody waits for, and for a while after osu! limits requests.
+DOWNLOAD_SECONDS = 1.0
+SLOW_DOWNLOAD_SECONDS = 4.0
+SLOW_DOWNLOAD_FOR_SECONDS = 120.0
+METADATA_BATCH_SIZE = 50
 
 
 class BeatmapUnavailableError(ValueError):
+    pass
+
+
+class UnexpectedResponseError(ValueError):
     pass
 
 
@@ -53,6 +71,7 @@ class OsuClient:
         self._next_request = 0.0
         self._blocked_until = 0.0
         self._backoff = 0.0
+        self._background_download_at = 0.0
         self._metadata: dict[int, dict[str, Any]] = {}
         self._metadata_tasks: dict[int, asyncio.Task[dict[str, Any]]] = {}
         # One star rating request at a time, so they never hold up searches or
@@ -79,6 +98,8 @@ class OsuClient:
                 stars REAL NOT NULL,
                 PRIMARY KEY (beatmap_id, ruleset, mods)
             ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS star_ratings_by_mods
+                ON star_ratings (ruleset, mods, stars);
             """
         )
 
@@ -91,6 +112,10 @@ class OsuClient:
         remaining = self._blocked_until - time.monotonic()
         if remaining > 0:
             raise OsuUnavailableError(remaining)
+
+    def _limited_recently(self) -> bool:
+        limited_until = time.monotonic() - SLOW_DOWNLOAD_FOR_SECONDS
+        return 0 < self._blocked_until > limited_until
 
     def _back_off(self, retry_after: str | None) -> None:
         now = time.monotonic()
@@ -220,6 +245,40 @@ class OsuClient:
             raise BeatmapUnavailableError(f"beatmap {beatmap_id} is unavailable")
         return metadata
 
+    async def beatmapsets_since(
+        self, listing: str, since: datetime, mode: int | None = None
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """Metadata of the maps of each set ranked or loved, or last updated if in the
+        graveyard, since a date, newest first."""
+        order = "updated" if listing == "graveyard" else "ranked"
+        date = "last_updated" if listing == "graveyard" else "ranked_date"
+        cursor = None
+        while True:
+            params = {"s": listing, "sort": f"{order}_desc", "nsfw": "true"}
+            if mode is not None:
+                params["m"] = str(mode)
+            if cursor:
+                params["cursor_string"] = cursor
+            page = await self.patiently(self._get, "beatmapsets/search", params)
+            for beatmapset in page["beatmapsets"]:
+                if datetime.fromisoformat(beatmapset[date]) < since:
+                    return
+                yield [
+                    parse_beatmap_metadata({**beatmap, "beatmapset": beatmapset})
+                    for beatmap in beatmapset["beatmaps"]
+                ]
+            cursor = page.get("cursor_string")
+            if not cursor:
+                return
+
+    async def patiently(self, call: Callable[..., Awaitable[Any]], *args: Any) -> Any:
+        """Call, waiting for osu! to be available again as often as needed."""
+        while True:
+            try:
+                return await call(*args)
+            except OsuUnavailableError as exc:
+                await asyncio.sleep(exc.retry_after + 1)
+
     async def top_plays(
         self, user_id: int, ruleset: str, limit: int
     ) -> list[dict[str, Any]]:
@@ -263,6 +322,7 @@ class OsuClient:
         abandoned: Callable[[], Awaitable[bool]],
     ) -> float | None:
         """Official star rating with mods, or None if the caller left the queue."""
+        mods = [mod for mod in mods if mod in STAR_RULESETS[ruleset][0]]
         key = "".join(mods)
         stars = self._cached_stars(beatmap_id, ruleset, key)
         if stars is not None:
@@ -275,19 +335,64 @@ class OsuClient:
                 stars = self._cached_stars(beatmap_id, ruleset, key)
                 if stars is not None or await abandoned():
                     return stars
-                data = await self._get(
-                    f"beatmaps/{int(beatmap_id)}/attributes",
-                    None,
-                    json={"ruleset": ruleset, "mods": mods},
-                )
-                stars = float(data["attributes"]["star_rating"])
-                self._plays.execute(
-                    "INSERT OR REPLACE INTO star_ratings VALUES (?, ?, ?, ?, ?)",
-                    (beatmap_id, ruleset, key, int(time.time()), stars),
-                )
+                stars = await self.official_stars(beatmap_id, ruleset, mods)
+                self.store_stars(beatmap_id, ruleset, {key: stars})
                 return stars
         finally:
             self._waiting_stars -= 1
+
+    async def official_stars(
+        self, beatmap_id: int, ruleset: str, mods: list[str]
+    ) -> float:
+        data = await self._get(
+            f"beatmaps/{int(beatmap_id)}/attributes",
+            None,
+            json={"ruleset": ruleset, "mods": mods},
+        )
+        return float(data["attributes"]["star_rating"])
+
+    def store_stars(
+        self, beatmap_id: int, ruleset: str, stars: dict[str, float]
+    ) -> None:
+        now = int(time.time())
+        self._plays.executemany(
+            "INSERT OR REPLACE INTO star_ratings VALUES (?, ?, ?, ?, ?)",
+            [(beatmap_id, ruleset, mods, now, value) for mods, value in stars.items()],
+        )
+
+    def has_all_stars(self, beatmap_id: int, ruleset: str) -> bool:
+        (count,) = self._plays.execute(
+            "SELECT COUNT(*) FROM star_ratings WHERE beatmap_id = ? AND ruleset = ? AND fetched_at > ?",
+            (beatmap_id, ruleset, int(time.time()) - STARS_TTL_SECONDS),
+        ).fetchone()
+        return count >= STAR_RULESETS[ruleset][1]
+
+    def forget_stars(self, beatmap_id: int, ruleset: str) -> None:
+        self._plays.execute(
+            "DELETE FROM star_ratings WHERE beatmap_id = ? AND ruleset = ?",
+            (beatmap_id, ruleset),
+        )
+
+    async def drop_outdated_stars(self) -> list[str]:
+        """Compare a stored star rating of each ruleset with osu!, and forget those
+        of the rulesets whose formula has changed."""
+        outdated = []
+        for ruleset in STAR_RULESETS:
+            row = self._plays.execute(
+                "SELECT beatmap_id, stars FROM star_ratings WHERE ruleset = ? AND mods = 'DT' ORDER BY RANDOM() LIMIT 1",
+                (ruleset,),
+            ).fetchone()
+            if row is None:
+                continue
+            official = await self.patiently(
+                self.official_stars, row[0], ruleset, ["DT"]
+            )
+            if abs(official - row[1]) > STARS_TOLERANCE:
+                self._plays.execute(
+                    "DELETE FROM star_ratings WHERE ruleset = ?", (ruleset,)
+                )
+                outdated.append(ruleset)
+        return outdated
 
     async def favourites(
         self, user_id: int, ruleset: str, limit: int
@@ -337,6 +442,25 @@ class OsuClient:
             },
         )
 
+    async def metadata_batch(self, beatmap_ids: Sequence[int]) -> list[dict[str, Any]]:
+        """Metadata of up to `METADATA_BATCH_SIZE` maps, without the removed ones."""
+        data = await self._get("beatmaps", [("ids[]", i) for i in beatmap_ids])
+        found = [parse_beatmap_metadata(beatmap) for beatmap in data["beatmaps"]]
+        return [metadata for metadata in found if not metadata.get("deleted_at")]
+
+    async def background_download(self, beatmap_id: int) -> bytes:
+        """Download at a slow pace, waiting for osu! to be available if needed."""
+        while True:
+            limited = self._limited_recently()
+            pace = SLOW_DOWNLOAD_SECONDS if limited else DOWNLOAD_SECONDS
+            due = self._background_download_at + pace
+            await asyncio.sleep(due - time.monotonic())
+            self._background_download_at = time.monotonic()
+            try:
+                return await self.download(beatmap_id)
+            except OsuUnavailableError as exc:
+                await asyncio.sleep(exc.retry_after + 1)
+
     async def download(self, beatmap_id: int) -> bytes:
         response = await self._send(
             "GET",
@@ -346,6 +470,12 @@ class OsuClient:
                 "Accept": "text/plain,*/*;q=0.8",
             },
         )
+        # A removed map is an empty file. Anything else, such as a page that blocks
+        # downloads, says nothing about the map.
+        if response.status_code not in (200, 404) or response.content[:1] == b"<":
+            raise UnexpectedResponseError(
+                f"osu! answered {response.status_code} for beatmap {beatmap_id}"
+            )
         if response.status_code != 200 or not is_osu_file(response.content):
             raise BeatmapUnavailableError(f"beatmap {beatmap_id} is unavailable")
         return response.content

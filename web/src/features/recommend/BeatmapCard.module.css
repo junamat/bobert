@@ -73,6 +73,17 @@
   background: var(--row);
 }
 
+.source-cover.cover-preview.file-cover {
+  display: grid;
+  place-items: center;
+  color: var(--text-faint);
+}
+
+.source-cover.cover-preview.file-cover svg {
+  width: 40px;
+  height: 40px;
+}
+
 .source-content {
   align-items: stretch;
   padding: var(--space-xl) var(--space-xl) var(--space-xl) var(--radius-md);

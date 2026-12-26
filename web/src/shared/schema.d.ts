@@ -38,6 +38,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/recommend/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recommend File
+         * @description Maps similar to a .osu file, which is not stored.
+         */
+        post: operations["recommend_file_api_recommend_file_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/login": {
         parameters: {
             query?: never;
@@ -289,6 +309,52 @@ export interface components {
             /** Results */
             results: components["schemas"]["BeatmapSummary"][];
         };
+        /** FileRecommendRequest */
+        FileRecommendRequest: {
+            /** Content */
+            content: string;
+            /**
+             * Top K
+             * @default 20
+             */
+            top_k: number;
+            filters?: components["schemas"]["RecommendFilters"];
+        };
+        /** FileRecommendResponse */
+        FileRecommendResponse: {
+            source: components["schemas"]["FileSource"];
+            /** Count */
+            count: number;
+            /** Results */
+            results: components["schemas"]["ScoredBeatmapSummary"][];
+        };
+        /** FileSource */
+        FileSource: {
+            /** Artist */
+            artist: string | null;
+            /** Title */
+            title: string | null;
+            /** Creator */
+            creator: string | null;
+            /** Version */
+            version: string | null;
+            /** Ar */
+            ar: number;
+            /** Cs */
+            cs: number;
+            /** Accuracy */
+            accuracy: number;
+            /** Drain */
+            drain: number;
+            /** Bpm */
+            bpm: number | null;
+            /** Total Length */
+            total_length: number;
+            /** Stars */
+            stars: {
+                [key: string]: number;
+            };
+        };
         /** GroupPlay */
         GroupPlay: {
             /** Beatmap Id */
@@ -402,6 +468,8 @@ export interface components {
              * @default true
              */
             exclude_same_set: boolean;
+            /** Mods */
+            mods?: string | null;
             /**
              * Ranked Mapper
              * @default false
@@ -539,6 +607,39 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    recommend_file_api_recommend_file_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FileRecommendRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRecommendResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     available_modes_api_modes_get: {
         parameters: {
             query?: never;

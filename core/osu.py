@@ -525,7 +525,7 @@ def _object_type(flags: int, mode: int) -> int:
     return -1
 
 
-def _section_lines(content: bytes) -> Iterator[tuple[str, str]]:
+def section_lines(content: bytes) -> Iterator[tuple[str, str]]:
     section = ""
     text = io.StringIO(content.decode("utf-8", errors="ignore"), newline=None)
     for raw_line in text:
@@ -778,7 +778,7 @@ def parse_beatmap(
         beatmap_id, max_hitobject_lines, max_curve_points, validate_dataset, modes
     )
     try:
-        for section, line in _section_lines(content):
+        for section, line in section_lines(content):
             parser.feed(section, line)
     except Rejected:
         return None

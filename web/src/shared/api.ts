@@ -1,6 +1,6 @@
 import createClient from 'openapi-fetch'
 import type { components, paths } from './schema'
-import type { Mode, RecommendRequest } from './types'
+import type { Mode, RecommendFilters, RecommendRequest } from './types'
 
 const client = createClient<paths>()
 type Schemas = components['schemas']
@@ -28,6 +28,22 @@ export async function recommendBeatmaps(body: RecommendRequest, signal?: AbortSi
   }
 
   return data
+}
+
+/** The server answers from memory and keeps nothing of the file. */
+export async function recommendFile(content: string, topK: number, filters: RecommendFilters, signal?: AbortSignal): Promise<Schemas['FileRecommendResponse']> {
+  const { data, error, response } = await client.POST('/api/recommend/file', {
+    body: { content, top_k: topK, filters },
+    signal,
+  })
+  if (data) return data
+  if (response.status === 429) throw new Error('Too many searches in a row. Wait a moment and try again.')
+  if (response.status === 413) throw new Error('This file is too large.')
+  if (response.status === 422) {
+    const detail = (error as { detail?: unknown } | undefined)?.detail
+    throw new Error(detail === 'only std beatmaps are supported' ? 'Only osu!standard maps are supported.' : 'This file couldn’t be read as an osu! map.')
+  }
+  throw new Error(`Request failed with ${response.status}`)
 }
 
 export async function fetchDefaultRecommendations(mode: Mode, signal?: AbortSignal): Promise<Schemas['DefaultRecommendResponse']> {

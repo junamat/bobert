@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { BookmarkSimple, Trash, UserCircle } from '@phosphor-icons/react'
+import { useRef, useState } from 'react'
+import { BookmarkSimple, FileArrowUp, Trash, UserCircle } from '@phosphor-icons/react'
 import { modNames, mods, parseMods, toggleMod } from '../../shared/mods'
 import { FilterPopover } from './FilterPopover'
 import type { RecommendSearch } from './filters'
@@ -13,15 +13,42 @@ type ExtraControlsProps = {
   onFiltersChange: (search: RecommendSearch) => void
   onModsChange: (mods: string | undefined) => void
   onReset: () => void
+  onFile: (file: File) => void
 }
 
-export function ExtraControls({ search, onFiltersChange, onModsChange, onReset }: ExtraControlsProps) {
+export function ExtraControls({ search, onFiltersChange, onModsChange, onReset, onFile }: ExtraControlsProps) {
   return (
     <div className={styles['extra-controls']}>
       <PresetMenu search={search} onApply={onFiltersChange} onClear={onReset} />
       <MapperFilter search={search} onFiltersChange={onFiltersChange} />
+      <FileButton onFile={onFile} />
       <ModToggles value={search.mods} onValueCommit={onModsChange} />
     </div>
+  )
+}
+
+function FileButton({ onFile }: { onFile: (file: File) => void }) {
+  const input = useRef<HTMLInputElement>(null)
+
+  return (
+    <>
+      <button className={styles['file-button']} type="button" title="Search from a .osu file. It isn’t saved." onClick={() => input.current?.click()}>
+        <FileArrowUp aria-hidden="true" />
+        Open .osu
+      </button>
+      <input
+        ref={input}
+        type="file"
+        accept=".osu"
+        hidden
+        aria-label="Search from a .osu file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0]
+          event.currentTarget.value = ''
+          if (file) onFile(file)
+        }}
+      />
+    </>
   )
 }
 
@@ -29,7 +56,7 @@ function ModToggles({ value, onValueCommit }: { value: string | undefined; onVal
   const selected = parseMods(value)
 
   return (
-    <div className={styles['mods']} role="group" aria-label="Show stats with mods" title="Changes the stats shown on the maps, not the search">
+    <div className={styles['mods']} role="group" aria-label="Mods" title="Shows the stats of the maps with these mods, and filters by them">
       <span className={styles['mods-label']} aria-hidden="true">Mods</span>
       {mods.map((mod) => (
         <button

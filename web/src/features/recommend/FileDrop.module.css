@@ -1,0 +1,26 @@
+.file-drop {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 70%);
+  color: var(--text);
+  font-weight: var(--font-weight-semibold);
+  pointer-events: none;
+}
+
+.file-drop span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+  border: 1px dashed var(--text-secondary);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: var(--space-xl) calc(var(--space-xl) * 2);
+}
+
+.file-drop svg {
+  width: 24px;
+  height: 24px;
+}

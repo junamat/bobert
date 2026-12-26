@@ -29,6 +29,10 @@ curl http://127.0.0.1:8008/health
 | `OSU_REDIRECT_URI` | `https://<site>/api/auth/callback` |
 | `SESSION_SECRET` | Session cookie HMAC key |
 | `BOBERT_DATA_DIR`, `BOBERT_RUN_DIR`, `BOBERT_CACHE_DB` | Artifact/cache paths (default `/app`) |
+| `BOBERT_MODES` | Modes to load, separated by spaces (default all; the web offers those in `offeredModes`) |
+| `BOBERT_SYNC_HOURS` | Hours between additions of newly ranked, loved and graveyard maps (default `0`, off) |
+| `BOBERT_BACKFILL` | `1` adds all the missing maps and star ratings once after starting, without repeating it (default `0`) |
+| `BOBERT_STARS_URL` | Service in `stars/` that calculates the star ratings of those maps with every mod combination (default none) |
 | `OSU_IRC_USERNAME`, `OSU_IRC_PASSWORD` | Bancho IRC bot account |
 
 ## Endpoints

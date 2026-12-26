@@ -32,11 +32,12 @@ torch.set_num_threads(THREAD_COUNT)
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from core.modes import MODES, ModeName
 from server import auth
+from server.modstats import parse_mods
 from server.osu import (
     MAX_PLAYS,
     BeatmapUnavailableError,
@@ -52,12 +53,13 @@ from server.runtime import (
     metadata_complete,
     metadata_mode,
 )
+from server.sync import BACKFILL, SYNC_HOURS, update_maps
+from server.upload import MAX_FILE_BYTES, describe, file_stars
 
 MAX_RECOMMEND_TOP_K = 1000
 MAX_RECOMMEND_SOURCES = 100
 MAX_UNINDEXED_SOURCES = 5
-STAR_MODS = ("EZ", "HR", "HD", "DT", "HT", "FL")
-EXCLUSIVE_MODS = ({"EZ", "HR"}, {"DT", "HT"})
+MODS_PATTERN = r"^([A-Z]{2}){1,4}$"
 MODE_BY_LABEL = {mode.label: name for name, mode in MODES.items()}
 
 
@@ -85,6 +87,13 @@ class RecommendFilters(BaseModel):
     exclude_same_set: bool = True
     ranked_mapper: bool = False
     loved_mapper: bool = False
+    # The ranges above apply to the stats with these mods.
+    mods: str | None = Field(default=None, pattern=MODS_PATTERN)
+
+    @field_validator("mods")
+    @classmethod
+    def check_mods(cls, value: str | None) -> str | None:
+        return "".join(parse_mods(value)) if value else None
 
 
 class RecommendRequest(BaseModel):
@@ -147,6 +156,33 @@ class RecommendSource(BaseModel):
 
 class RecommendResponse(BaseModel):
     sources: list[RecommendSource]
+    count: int
+    results: list[ScoredBeatmapSummary]
+
+
+class FileRecommendRequest(BaseModel):
+    content: str
+    top_k: int = Field(default=20, ge=1, le=MAX_RECOMMEND_TOP_K)
+    filters: RecommendFilters = Field(default_factory=RecommendFilters)
+
+
+class FileSource(BaseModel):
+    artist: str | None
+    title: str | None
+    creator: str | None
+    version: str | None
+    ar: float
+    cs: float
+    accuracy: float
+    drain: float
+    bpm: float | None
+    total_length: float
+    # Star ratings by mods, such as "HDDT". Empty if they could not be calculated.
+    stars: dict[str, float]
+
+
+class FileRecommendResponse(BaseModel):
+    source: FileSource
     count: int
     results: list[ScoredBeatmapSummary]
 
@@ -299,6 +335,7 @@ _http_client: httpx.AsyncClient | None = None
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global _http_client, _osu, _runtime
+    sync: asyncio.Task[None] | None = None
     _http_client = httpx.AsyncClient(
         timeout=20.0,
         limits=httpx.Limits(max_keepalive_connections=50, max_connections=100),
@@ -307,8 +344,13 @@ async def lifespan(_: FastAPI):
         _runtime = await run_in_threadpool(RuntimeRegistry)
         _osu = OsuClient(_http_client, CACHE_DB.with_name("plays.sqlite"))
         await _osu.start()
+        if SYNC_HOURS > 0 or BACKFILL:
+            sync = asyncio.create_task(update_maps(_runtime, _osu))
         yield
     finally:
+        if sync is not None:
+            sync.cancel()
+            await asyncio.gather(sync, return_exceptions=True)
         await _http_client.aclose()
         _http_client = None
         if _osu is not None:
@@ -551,17 +593,52 @@ async def recommend(request: Request, payload: RecommendRequest) -> dict[str, An
     }
 
 
+@app.post("/api/recommend/file", response_model=FileRecommendResponse)
+async def recommend_file(
+    response: Response, payload: FileRecommendRequest
+) -> dict[str, Any]:
+    """Maps similar to a .osu file, which is not stored."""
+    response.headers["Cache-Control"] = "no-store"
+    content = payload.content.encode("utf-8", errors="ignore")
+    if len(content) > MAX_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="the file is too large")
+    runtime = get_runtime("std")
+    try:
+        metadata = await run_in_threadpool(describe, content)
+        embedding, stars = await asyncio.gather(
+            run_in_threadpool(runtime.embed, 0, content),
+            file_stars(_http_client, content),
+        )
+    except (ValueError, ArithmeticError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    results = await run_in_threadpool(
+        runtime.search,
+        [] if metadata["id"] is None else [metadata["id"]],
+        embedding,
+        [metadata],
+        payload.top_k,
+        payload.filters,
+        False,
+    )
+    return {
+        "source": {**metadata, "stars": stars},
+        "count": len(results),
+        "results": results,
+    }
+
+
 @app.get("/api/stars/{mode}/{beatmap_id}", response_model=StarRating)
 async def star_rating(
     request: Request,
     response: Response,
     mode: ModeName,
     beatmap_id: Annotated[int, Path(gt=0)],
-    mods: Annotated[str, Query(pattern=r"^([A-Z]{2}){1,4}$")],
+    mods: Annotated[str, Query(pattern=MODS_PATTERN)],
 ) -> dict[str, float]:
-    wanted = {mods[start : start + 2] for start in range(0, len(mods), 2)}
-    if wanted - set(STAR_MODS) or any(pair <= wanted for pair in EXCLUSIVE_MODS):
-        raise HTTPException(status_code=422, detail=f"unsupported mods {mods}")
+    try:
+        selected = parse_mods(mods)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     runtime = get_runtime(mode)
     if await run_in_threadpool(runtime.unindexed, [beatmap_id]):
         raise HTTPException(status_code=404, detail=f"beatmap {beatmap_id} not found")
@@ -569,7 +646,7 @@ async def star_rating(
         stars = await get_osu().star_rating(
             beatmap_id,
             MODES[mode].label,
-            [mod for mod in STAR_MODS if mod in wanted],
+            selected,
             request.is_disconnected,
         )
     except httpx.HTTPStatusError as exc:

@@ -168,3 +168,30 @@
     transition: none;
   }
 }
+
+.extra-controls .file-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-md);
+  height: 28px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-size-control);
+  font-weight: var(--font-weight-medium);
+  padding: 0 var(--space-md);
+}
+
+.extra-controls .file-button:hover {
+  background: var(--control-hover);
+  color: var(--text);
+}
+
+.extra-controls .file-button:focus-visible {
+  outline: 1px solid var(--text-secondary);
+  outline-offset: 1px;
+}
+
+.file-button svg {
+  width: 16px;
+  height: 16px;
+}

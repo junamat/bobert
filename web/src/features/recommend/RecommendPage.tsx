@@ -1,23 +1,26 @@
 import { useEffect, useRef, useState } from 'react'
 import { Tabs } from '@base-ui/react/tabs'
-import { ClipboardText, CursorText, GithubLogo, MagnifyingGlass, SignIn, SignOut, WarningCircle } from '@phosphor-icons/react'
+import { ClipboardText, CursorText, FileArrowDown, GithubLogo, MagnifyingGlass, SignIn, SignOut, WarningCircle } from '@phosphor-icons/react'
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { AudioPreviewBar } from '../audio/AudioPreviewBar'
 import { useAudioPreview } from '../audio/useAudioPreview'
-import { fetchDefaultRecommendations, fetchMyGroups, fetchSession, logout, recommendBeatmaps, UnavailableBeatmapError } from '../../shared/api'
+import { fetchDefaultRecommendations, fetchMyGroups, fetchSession, logout, recommendBeatmaps, recommendFile, UnavailableBeatmapError } from '../../shared/api'
 import { parseBeatmapIds } from '../../shared/beatmapIds'
 import { copyText } from '../../shared/copy'
 import { parseMods } from '../../shared/mods'
 import type { BeatmapMetadata } from '../../shared/types'
 import { avatarUrl, userUrl } from '../../shared/urls'
-import { modes, modeLabels } from '../../shared/types'
-import { buildRecommendRequest, clearFilters, defaultSearch } from './filters'
+import { modeLabels, offeredModes } from '../../shared/types'
+import { buildFilters, buildRecommendRequest, clearFilters, defaultSearch, searchedMods, topK } from './filters'
 import type { RecommendSearch } from './filters'
+import { FileDrop } from './FileDrop'
+import { openMapFile } from './mapFile'
+import type { MapFile } from './mapFile'
 import { ModsContext } from './modsContext'
 import { PlayGroupTabs } from './PlayGroupTabs'
 import { RecommendForm } from './RecommendForm'
-import { SourceBeatmapCard } from './BeatmapCard'
+import { FileBeatmapCard, SourceBeatmapCard } from './BeatmapCard'
 import { LoadingResultsList, ResultsList } from './ResultsList'
 import cardStyles from './BeatmapCard.module.css'
 import listStyles from './ResultsList.module.css'
@@ -27,14 +30,14 @@ type HistoryMode = 'push' | 'replace'
 
 const staleTime = 5 * 60_000
 
-/** Mods only change what the cards show, so they must not trigger a new search. */
-function withoutMods(search: RecommendSearch): RecommendSearch {
-  return { ...search, mods: undefined }
+/** Without stat filters, mods only change what the cards show and need no new search. */
+function searchKey(search: RecommendSearch): RecommendSearch {
+  return { ...search, mods: searchedMods(search) }
 }
 
 function recommendationOptions(search: RecommendSearch) {
   return queryOptions({
-    queryKey: ['recommendations', withoutMods(search)] as const,
+    queryKey: ['recommendations', searchKey(search)] as const,
     queryFn: ({ signal }) => recommendBeatmaps(buildRecommendRequest(search, parseBeatmapIds(search.beatmap)!), signal),
     enabled: parseBeatmapIds(search.beatmap) !== null,
     staleTime,
@@ -62,7 +65,10 @@ function Recommendations() {
   const [selectedSourceId, setSelectedSourceId] = useState<number | null>(null)
   const [optimisticSource, setOptimisticSource] = useState<BeatmapMetadata | null>(null)
   const audio = useAudioPreview({ onError: console.error })
+  const [openedFile, setOpenedFile] = useState<MapFile | null>(null)
   const beatmapIds = parseBeatmapIds(search.beatmap)
+  // Kept while another map is searched, to come back to it from the results.
+  const file = beatmapIds === null ? openedFile : null
   const recommend = useQuery(recommendationOptions(search))
   const session = useQuery({ queryKey: ['session'], queryFn: fetchSession, staleTime: Infinity })
   const groups = useQuery({
@@ -79,20 +85,28 @@ function Recommendations() {
   const playedSets = new Set([...playSources.values()].map((beatmap) => beatmap.beatmapset_id))
   const awaitingGroups = session.isPending || (Boolean(session.data) && groups.isPending)
   const personal = useQuery({
-    queryKey: ['recommendations', 'group', withoutMods(search), groupIds] as const,
+    queryKey: ['recommendations', 'group', searchKey(search), groupIds] as const,
     queryFn: ({ signal }) => recommendBeatmaps(buildRecommendRequest(search, groupIds!), signal),
-    enabled: beatmapIds === null && group !== undefined,
+    enabled: beatmapIds === null && file === null && group !== undefined,
     staleTime,
     retry: false,
   })
   const defaults = useQuery({
     queryKey: ['recommendations', 'default', search.mode],
     queryFn: ({ signal }) => fetchDefaultRecommendations(search.mode, signal),
-    enabled: beatmapIds === null && !awaitingGroups && group === undefined,
+    enabled: beatmapIds === null && file === null && !awaitingGroups && group === undefined,
     staleTime,
   })
-  const browse = group ? personal : defaults
-  const browseResults = group
+  const fromFile = useQuery({
+    queryKey: ['recommendations', 'file', searchKey(search), file?.key] as const,
+    queryFn: async ({ signal }) => recommendFile(await file!.read(), topK, buildFilters(search), signal),
+    enabled: file !== null,
+    staleTime,
+    retry: false,
+    placeholderData: (previous, query) => query?.queryKey[3] === file?.key ? previous : undefined,
+  })
+  const browse = file ? fromFile : group ? personal : defaults
+  const browseResults = file ? fromFile.data?.results : group
     ? personal.data?.results.filter((beatmap) => !playedSets.has(beatmap.beatmapset_id))
     : defaults.data?.results
   const response = beatmapIds === null ? null : recommend.data ?? null
@@ -192,10 +206,18 @@ function Recommendations() {
   async function updateBeatmaps(values: RecommendSearch) {
     if (!parseBeatmapIds(values.beatmap)) {
       exitResults()
+      setOpenedFile(null)
       await navigate({ search: values })
       return
     }
     await runRecommend(values, 'push', false)
+  }
+
+  function searchFile(chosen: File) {
+    exitResults()
+    setOpenedFile(openMapFile(chosen))
+    scrollToPageTop()
+    if (beatmapIds !== null) void navigate({ search: { ...search, beatmap: '' } })
   }
 
   async function searchBeatmap(beatmap: BeatmapMetadata) {
@@ -220,6 +242,8 @@ function Recommendations() {
         key={search.mode}
         search={search}
         sources={sourceBeatmaps}
+        fileName={file?.name ?? null}
+        onFile={searchFile}
         unavailableBeatmapId={unavailableBeatmapId}
         isLoading={isLoading}
         onFiltersChange={runAutoRecommend}
@@ -254,11 +278,12 @@ function Recommendations() {
       isPreviewPlaying={audio.isPlaying}
     />
   )
-  const showSourcePlaceholder = !selectedSource && isLoading && beatmapIds !== null
+  const showSourcePlaceholder = !selectedSource && isLoading && (beatmapIds !== null || file !== null)
 
   return (
     <main className={styles['app-shell']}>
       {audio.audioElement}
+      <FileDrop onFile={searchFile} />
 
       <section className={styles['results-panel']}>
         <div className={styles['recommend-layout']}>
@@ -272,6 +297,8 @@ function Recommendations() {
               activePreviewSetId={audio.activeBeatmap?.beatmapset_id ?? null}
               isPreviewPlaying={audio.isPlaying}
             />
+          ) : file && fromFile.data ? (
+            <FileBeatmapCard source={fromFile.data.source} fileName={file.name} />
           ) : showSourcePlaceholder ? (
             <div className={`${cardStyles['beatmap-card']} ${cardStyles['source-card']} ${styles['source-card-placeholder']}`} data-card-variant="source" aria-hidden="true">
               <div className={`${cardStyles['cover-preview']} ${cardStyles['source-cover']} ${listStyles['loading-result-cover']}`} />
@@ -321,14 +348,15 @@ function Recommendations() {
                   <span className={styles['intro-steps']}>
                     <span><span className={styles['intro-action']}><CursorText aria-hidden="true" /> search</span> for a map</span>
                     <span><span className={styles['intro-action']}><ClipboardText aria-hidden="true" /> paste</span> a link/id anywhere</span>
+                    <span><span className={styles['intro-action']}><FileArrowDown aria-hidden="true" /> drop</span> a .osu file anywhere</span>
                     <span><span className={styles['intro-action']}><MagnifyingGlass aria-hidden="true" /> click</span> on any map below</span>
                   </span>
                   <span className={styles['intro-outro']}>have fun!</span>
                 </div>
               )}
               <div className={styles['intro-actions']}>
-                <div className={styles['mode-controls']} role="group" aria-label="Game mode">
-                  {modes.map((mode) => (
+                {offeredModes.length > 1 && <div className={styles['mode-controls']} role="group" aria-label="Game mode">
+                  {offeredModes.map((mode) => (
                     <button
                       key={mode}
                       type="button"
@@ -339,7 +367,7 @@ function Recommendations() {
                       }}
                     >{modeLabels[mode]}</button>
                   ))}
-                </div>
+                </div>}
                 {session.data ? (
                   <>
                     <a href={userUrl(session.data.user_id)} target="_blank" rel="noreferrer">
