@@ -47,6 +47,8 @@ MAX_BACKOFF_SECONDS = 600.0
 DOWNLOAD_SECONDS = 1.0
 SLOW_DOWNLOAD_SECONDS = 4.0
 SLOW_DOWNLOAD_FOR_SECONDS = 120.0
+# osu! answers every request for the file of a few maps with a server error.
+DOWNLOAD_ATTEMPTS = 3
 METADATA_BATCH_SIZE = 50
 
 
@@ -59,9 +61,11 @@ class UnexpectedResponseError(ValueError):
 
 
 class OsuUnavailableError(RuntimeError):
-    def __init__(self, retry_after: float):
+    def __init__(self, retry_after: float, status: int | None = None):
         super().__init__(f"osu! is unavailable, retry in {retry_after:.0f}s")
         self.retry_after = retry_after
+        # What osu! answered, or nothing if it was not asked or did not answer.
+        self.status = status
 
 
 class OsuClient:
@@ -150,7 +154,9 @@ class OsuClient:
             raise OsuUnavailableError(self._blocked_until - time.monotonic())
         if response.status_code == 429 or response.status_code >= 500:
             self._back_off(response.headers.get("retry-after"))
-            raise OsuUnavailableError(self._blocked_until - time.monotonic())
+            raise OsuUnavailableError(
+                self._blocked_until - time.monotonic(), response.status_code
+            )
         self._backoff = 0.0
         return response
 
@@ -477,7 +483,9 @@ class OsuClient:
             await asyncio.sleep(0.2)
 
     async def background_download(self, beatmap_id: int) -> bytes:
-        """Download at a slow pace, waiting for osu! to be available if needed."""
+        """Download at a slow pace, waiting for osu! to be available if needed, but
+        not forever for a map that osu! fails to serve."""
+        errors = 0
         while True:
             limited = self._limited_recently()
             pace = SLOW_DOWNLOAD_SECONDS if limited else DOWNLOAD_SECONDS
@@ -488,6 +496,12 @@ class OsuClient:
             try:
                 return await self.download(beatmap_id)
             except OsuUnavailableError as exc:
+                if exc.status is not None and exc.status >= 500:
+                    errors += 1
+                    if errors >= DOWNLOAD_ATTEMPTS:
+                        raise UnexpectedResponseError(
+                            f"osu! answered {exc.status} for beatmap {beatmap_id}"
+                        ) from exc
                 await asyncio.sleep(exc.retry_after + 1)
 
     async def download(self, beatmap_id: int) -> bytes:
